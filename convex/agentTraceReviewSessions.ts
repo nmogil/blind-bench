@@ -18,7 +18,8 @@ import { requireAuth } from "./lib/auth";
 import { blindStepView, blindTraceView } from "./lib/blindProjection";
 import {
   parseHarborReviewerProjection,
-  type HarborReviewerProjection,
+  toBlindHarborReviewerProjection,
+  type HarborBlindReviewerProjection,
 } from "./lib/harborEvidence";
 import {
   activeVerdictReviewItem,
@@ -265,7 +266,6 @@ export const getTrace = query({
       status: projected.status,
       stepCount: projected.stepCount,
       privacyClass: projected.privacyClass,
-      usage: projected.usage,
       hasFinalAnswer: projected.hasFinalAnswer,
       fullSpan: fullSpan?.status === "ready" ? {
         runQualification: fullSpan.runQualification,
@@ -363,7 +363,7 @@ export const resolveFullSpanProjection = internalQuery({
 /** Return only the precomputed, bounded reviewer projection; never raw evidence. */
 export const getFullSpanEvidence = action({
   args: { token: v.string() },
-  handler: async (ctx, args): Promise<HarborReviewerProjection | null> => {
+  handler: async (ctx, args): Promise<HarborBlindReviewerProjection | null> => {
     const { storageId } = await ctx.runQuery(
       internal.agentTraceReviewSessions.resolveFullSpanProjection,
       args,
@@ -373,7 +373,7 @@ export const getFullSpanEvidence = action({
     if (!blob) return null;
     try {
       const decoded: unknown = JSON.parse(await blob.text());
-      return parseHarborReviewerProjection(decoded);
+      return toBlindHarborReviewerProjection(parseHarborReviewerProjection(decoded));
     } catch {
       return null;
     }

@@ -29,8 +29,13 @@ import {
   Trash2,
 } from "lucide-react";
 
-type StepsResult = FunctionReturnType<typeof api.agentTraces.listSteps>;
-export type TraceStep = StepsResult["page"][number];
+type OwnerStepsResult = FunctionReturnType<typeof api.agentTraces.listSteps>;
+type ReviewStepsResult = FunctionReturnType<
+  typeof api.agentTraceReviewSessions.listSteps
+>;
+export type TraceStep =
+  | OwnerStepsResult["page"][number]
+  | ReviewStepsResult["page"][number];
 
 type CommentsResult = FunctionReturnType<typeof api.agentTraceReview.listComments>;
 export type TraceComment = CommentsResult[number];
@@ -162,6 +167,9 @@ function roleLabel(role?: string): string {
 }
 
 function metaBits(step: TraceStep): string[] {
+  if (!("inputTokens" in step) || !("outputTokens" in step) || !("durationMs" in step)) {
+    return [];
+  }
   const bits: string[] = [];
   const tokens = (step.inputTokens ?? 0) + (step.outputTokens ?? 0);
   if (tokens > 0) bits.push(`${tokens.toLocaleString()} tokens`);
@@ -194,7 +202,7 @@ function StepCard({
 
   const { icon: Icon, label: kindLabel } =
     KIND_META[step.kind] ?? { icon: MessageSquare, label: "Step" };
-  const bits = metaBits(step);
+  const bits = reviewToken === undefined ? metaBits(step) : [];
 
   // Policy events are a compact, non-expandable one-liner.
   if (step.kind === "policy_event") {

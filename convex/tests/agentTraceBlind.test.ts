@@ -83,6 +83,20 @@ describe("#266 blind projection — no provenance leaks to evaluators", () => {
       projectId: ids.projectId,
       trace: asJson(trace) as unknown as AgentRunTrace,
     });
+    await t.run(async (ctx) => {
+      const step = await ctx.db
+        .query("agentTraceSteps")
+        .withIndex("by_trace_and_index", (q) =>
+          q.eq("agentTraceId", agentTraceId).eq("stepIndex", 1),
+        )
+        .unique();
+      if (!step) throw new Error("Expected stored trace step");
+      await ctx.db.patch(step._id, {
+        inputTokens: 400,
+        outputTokens: 300,
+        durationMs: 1_500,
+      });
+    });
 
     const opts = { paginationOpts: { numItems: 50, cursor: null } };
     const sessions = await asBlind.query(api.agentTraceReviewSessions.listMine, {});
@@ -102,10 +116,14 @@ describe("#266 blind projection — no provenance leaks to evaluators", () => {
     expect(blindTrace).not.toHaveProperty("model");
     expect(blindTrace).not.toHaveProperty("traceId");
     expect(blindTrace).not.toHaveProperty("_id");
+    expect(blindTrace).not.toHaveProperty("usage");
     const bashStep = blindSteps.page.find((s) => s.kind === "tool_call");
     expect(bashStep?.toolName).toBe("run_command"); // aliased
     expect(bashStep?.toolCallId).toBe("call-1"); // opaque positional
-    expect(bashStep?.timestamp).toBeUndefined(); // wall-clock dropped
+    expect("timestamp" in (bashStep ?? {})).toBe(false); // wall-clock dropped
+    expect(bashStep).not.toHaveProperty("inputTokens");
+    expect(bashStep).not.toHaveProperty("outputTokens");
+    expect(bashStep).not.toHaveProperty("durationMs");
 
     // Blind step body is the redacted blob — no secrets.
     const blindBody = await t.run(async (ctx) => {
@@ -123,6 +141,9 @@ describe("#266 blind projection — no provenance leaks to evaluators", () => {
     const ownerSteps = await asOwner.query(api.agentTraces.listSteps, { agentTraceId, ...opts });
     expect(ownerTrace?.harnessName).toBe("jeeves_clog");
     expect(ownerTrace?.model).toBe("claude-sonnet-4-0");
-    expect(ownerSteps.page.find((s) => s.kind === "tool_call")?.toolName).toBe("Bash");
+    expect(ownerTrace?.usage).toEqual({ costUsd: 0.02, durationMs: 1_500, totalTokens: 700 });
+    const ownerBashStep = ownerSteps.page.find((s) => s.kind === "tool_call");
+    expect(ownerBashStep?.toolName).toBe("Bash");
+    expect(ownerBashStep).toMatchObject({ inputTokens: 400, outputTokens: 300, durationMs: 1_500 });
   });
 });

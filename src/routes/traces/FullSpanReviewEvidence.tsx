@@ -1,4 +1,4 @@
-import type { HarborReviewerProjection } from "@/lib/evals/harborEvidence";
+import type { HarborBlindReviewerProjection } from "@/lib/evals/harborEvidence";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { AlertTriangle, CheckCircle2, FileDiff, TerminalSquare } from "lucide-react";
 
@@ -10,7 +10,7 @@ function JsonBody({ value }: { readonly value: unknown }) {
   );
 }
 
-export function FullSpanReviewEvidence({ evidence }: { readonly evidence: HarborReviewerProjection }) {
+export function FullSpanReviewEvidence({ evidence }: { readonly evidence: HarborBlindReviewerProjection }) {
   const verifierPassed = evidence.outcomes.verifier.status === "passed" &&
     evidence.verifierEvidence?.exitCode === 0 &&
     evidence.verifierEvidence.timedOut === false;
@@ -35,7 +35,7 @@ export function FullSpanReviewEvidence({ evidence }: { readonly evidence: Harbor
         <CardContent className="space-y-2">
           <p className="whitespace-pre-wrap text-sm">{evidence.taskPrompt}</p>
           <p className="text-xs text-muted-foreground">
-            {evidence.timing.durationMs.toLocaleString()} ms · {evidence.termination.status} · {evidence.termination.reason}
+            {evidence.termination.status} · {evidence.termination.reason}
           </p>
         </CardContent>
       </Card>

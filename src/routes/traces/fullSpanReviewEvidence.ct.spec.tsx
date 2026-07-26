@@ -1,10 +1,9 @@
 import { expect, test } from "@playwright/experimental-ct-react";
-import type { HarborReviewerProjection } from "@/lib/evals/harborEvidence";
+import type { HarborBlindReviewerProjection } from "@/lib/evals/harborEvidence";
 import { FullSpanReviewEvidence } from "./FullSpanReviewEvidence";
 
-const evidence: HarborReviewerProjection = {
+const evidence: HarborBlindReviewerProjection = {
   taskPrompt: "Fix the parser.",
-  timing: { startedAt: "2026-07-11T10:00:00Z", completedAt: "2026-07-11T10:00:03Z", durationMs: 3_000 },
   events: [
     { sequence: 0, kind: "user_message", role: "user", content: "Fix it." },
     { sequence: 1, kind: "tool_call", callId: "call-1", toolName: "run_command", arguments: { command: "npm test" } },

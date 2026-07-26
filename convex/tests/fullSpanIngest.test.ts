@@ -584,6 +584,8 @@ describe("POST /ingest/v1/eval-runs authoritative batch contract", () => {
     expect(trace.fullSpan).toMatchObject({ runQualification: "quality_eligible", canJudgeTaskSuccess: true });
     const projection = await guest.action(api.agentTraceReviewSessions.getFullSpanEvidence, { token: qualitySession.sessionToken });
     expect(projection).toMatchObject({ finalOutput: "Implemented and verified fictional widget arithmetic.", runQualification: "quality_eligible" });
+    expect(projection).not.toHaveProperty("timing");
+    expect(projection?.events.every((event) => !("timestamp" in event))).toBe(true);
     expect(projection?.events[projection.events.length - 1]).toMatchObject({ kind: "termination", reason: "completed" });
     expect(projection?.events.find((event) => event.kind === "tool_call")?.callId).toBe("operation-1");
     const serialized = JSON.stringify(projection);
