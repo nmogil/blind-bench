@@ -10,7 +10,7 @@ import { deriveTrainingTaskHash, parseHarborReviewerProjection } from "./lib/har
 export const TRAINING_POLICY_VERSION = "full-span-training-v2";
 
 type PrivacyClass = Doc<"agentTraces">["privacyClass"];
-type ExclusionReason = Doc<"trainingApprovalItems">["exclusionReason"];
+type ExclusionReason = NonNullable<Doc<"trainingApprovalItems">["exclusionReason"]>;
 type ProjectionRef = { readonly storageId: Id<"_storage">; readonly taskHash: string; readonly privacyClass: PrivacyClass };
 type ProjectionSnapshot = ProjectionRef & { readonly sha256: string };
 type Candidate = {
@@ -48,6 +48,57 @@ const CANDIDATE = v.object({
 });
 
 const SHA256 = /^[0-9a-f]{64}$/;
+const EXCLUSION_REASONS: ReadonlyArray<ExclusionReason> = [
+  "not_full_span",
+  "fixture_only",
+  "insufficient_evidence",
+  "sensitive",
+  "no_approved_verdict",
+  "review_disagreement",
+  "non_comparable_prefix",
+  "no_preference",
+  "task_mismatch",
+  "invalid_task_hash",
+];
+const EXCLUSION_LABELS: Readonly<Record<ExclusionReason, string>> = {
+  not_full_span: "not strict full-span evidence",
+  fixture_only: "fixture-only evidence",
+  insufficient_evidence: "incomplete or non-quality-eligible evidence",
+  sensitive: "sensitive evidence",
+  no_approved_verdict: "no Strong verdict",
+  review_disagreement: "reviewer disagreement",
+  non_comparable_prefix: "no verified shared prefix",
+  no_preference: "no directional preference",
+  task_mismatch: "different tasks",
+  invalid_task_hash: "invalid task hash",
+};
+const EXCLUSION_ACTIONS: Readonly<Record<ExclusionReason, string>> = {
+  not_full_span: "Import a quality-eligible mogil.harbor-evidence 1.0 run, collect a Strong verdict, then close and approve that review.",
+  fixture_only: "Import a non-fixture quality-eligible full-span run, collect a Strong verdict, then close and approve that review.",
+  insufficient_evidence: "Import complete quality-eligible full-span evidence, then review it again.",
+  sensitive: "Use public or internal evidence with sensitive data removed, then review it again.",
+  no_approved_verdict: "Collect a Strong verdict in a new review before trying again.",
+  review_disagreement: "Create a new review and collect consistent approving judgments before trying again.",
+  non_comparable_prefix: "Compare attempts for the same task with a verified shared prefix before trying again.",
+  no_preference: "Collect a directional Candidate A or Candidate B preference before trying again.",
+  task_mismatch: "Compare attempts for the same task before trying again.",
+  invalid_task_hash: "Import full-span evidence with a valid task revision, then review it again.",
+};
+
+function trainingApprovalDenial(candidates: ReadonlyArray<Candidate>): string {
+  const counts = new Map<ExclusionReason, number>();
+  for (const candidate of candidates) {
+    if (candidate.eligibility !== "excluded") continue;
+    const reason = candidate.exclusionReason ?? "insufficient_evidence";
+    counts.set(reason, (counts.get(reason) ?? 0) + 1);
+  }
+  const reasons = EXCLUSION_REASONS.filter((reason) => counts.has(reason));
+  const summary = reasons.map((reason) => `${EXCLUSION_LABELS[reason]} (${counts.get(reason) ?? 0})`).join("; ");
+  const action = reasons.length === 1 && reasons[0]
+    ? EXCLUSION_ACTIONS[reasons[0]]
+    : "Address each exclusion above, then create and close a new review before trying again.";
+  return `Training approval denied. Exclusions: ${summary || "incomplete or non-quality-eligible evidence (1)"}. ${action}`;
+}
 
 function sensitive(value: PrivacyClass): boolean { return value === "confidential" || value === "pii" || value === "phi"; }
 function combinedPrivacy(left: PrivacyClass, right: PrivacyClass): PrivacyClass {
@@ -182,7 +233,7 @@ export const commitApproval = internalMutation({
       }
     }
     const eligibleCount = args.candidates.filter((candidate) => candidate.eligibility === "eligible").length;
-    if (eligibleCount === 0) throw new Error("Training approval denied: this review has no quality-eligible, non-sensitive approved candidates.");
+    if (eligibleCount === 0) throw new Error(trainingApprovalDenial(args.candidates));
     const verdictCampaignId = args.kind === "verdict_campaign" ? normalizedCampaignId as Id<"verdictReviewCampaigns"> : undefined;
     const comparisonCampaignId = args.kind === "comparison_campaign" ? normalizedCampaignId as Id<"comparisonCampaigns"> : undefined;
     const approvalId = await ctx.db.insert("trainingApprovals", { projectId: args.projectId, kind: args.kind, verdictCampaignId, comparisonCampaignId, status: "active", policyVersion: TRAINING_POLICY_VERSION, candidateCount: args.candidates.length, reviewerCount: args.reviewerCount, eligibleCount, excludedCount: args.candidates.length - eligibleCount, approvedById: args.approvedById, approvedAt: Date.now() });

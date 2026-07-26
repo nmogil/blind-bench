@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/experimental-ct-react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import type { Id } from "../../../../convex/_generated/dataModel";
 import { ProjectProvider } from "@/contexts/ProjectContext";
 import { ReviewBuilder } from "./ReviewBuilder";
@@ -20,6 +20,25 @@ const projectValue = {
   role: "owner" as const,
   blindMode: undefined,
 };
+
+/** Owner reuse actions preserve actionable policy exclusions from Convex. */
+test("shows the actionable training exclusion from the approval boundary", async ({ mount }) => {
+  const component = await mount(
+    <MemoryRouter initialEntries={[`/orgs/demo/projects/${projectId}/reviews/verdict/training-excluded`]}>
+      <Routes>
+        <Route
+          path="/orgs/:orgSlug/projects/:projectId/reviews/verdict/:campaignId"
+          element={<ProjectProvider value={projectValue}><VerdictReviewDetail /></ProjectProvider>}
+        />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+  await component.getByRole("button", { name: "Approve for training" }).click();
+  await expect(component.getByRole("alert")).toHaveText(
+    "Training approval denied. Exclusions: not strict full-span evidence (1). Import a quality-eligible mogil.harbor-evidence 1.0 run, collect a Strong verdict, then close and approve that review.",
+  );
+});
 
 /** Synthetic browser journey across actual owner and anonymous-review components. */
 test("create review, judge blind, inspect result, and reuse evidence", async ({ mount }) => {

@@ -61,7 +61,14 @@ const joinVerdictReview = async (args: { readonly displayName: string }) => {
   return { sessionToken: "opaque-verdict-session" };
 };
 const promoteAcceptedRuns = async () => ({ added: 1, alreadyPresent: 0, excluded: 0 });
-const approveTraining = async () => ({ approvalId: "approval-test", eligibleCount: 1, excludedCount: 0 });
+const approveTraining = async (args: { readonly campaignId: string }) => {
+  if (args.campaignId === "training-excluded") {
+    throw new Error(
+      "[CONVEX A(trainingApprovals:approveVerdictCampaign)] [Request ID: test] Server Error Uncaught Error: Training approval denied. Exclusions: not strict full-span evidence (1). Import a quality-eligible mogil.harbor-evidence 1.0 run, collect a Strong verdict, then close and approve that review.",
+    );
+  }
+  return { approvalId: "approval-test", eligibleCount: 1, excludedCount: 0 };
+};
 const createImportProject = async () => ({ orgSlug: "test-org", projectId: "test-project" });
 const PAGINATED = {
   results: FIXTURE_STEPS,

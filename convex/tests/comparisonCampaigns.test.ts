@@ -367,7 +367,9 @@ describe("blind comparison campaigns", () => {
     })).rejects.toThrow(/training approval/i);
     await expect(asOwner.action(api.trainingApprovals.approveComparisonCampaign, {
       campaignId: imported.campaignId,
-    })).rejects.toThrow(/no quality-eligible/i);
+    })).rejects.toThrow(
+      "Training approval denied. Exclusions: not strict full-span evidence (3); no directional preference (3). Address each exclusion above, then create and close a new review before trying again.",
+    );
 
     await expect(asGuest.mutation(api.comparisonCampaigns.submitChoice, {
       sessionToken,
