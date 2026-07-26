@@ -80,7 +80,9 @@ describe("#287 approved full-span training export", () => {
       return await ctx.db.get(span._id);
     });
     expect(legacy?.trainingTaskHash).toBeUndefined();
-    await expect(owner.action(api.trainingApprovals.approveVerdictCampaign, { campaignId })).rejects.toThrow(/no quality-eligible/i);
+    await expect(owner.action(api.trainingApprovals.approveVerdictCampaign, { campaignId })).rejects.toThrow(
+      "Training approval denied. Exclusions: invalid task hash (1). Import full-span evidence with a valid task revision, then review it again.",
+    );
   });
 
   test("owner backfill is dry-runnable, exact, bounded, and idempotent", async () => {
@@ -196,14 +198,18 @@ describe("#287 approved full-span training export", () => {
     const artifact = JSON.parse(JSON.stringify(fixture)) as { run: { status: string } };
     artifact.run.status = "fixture_complete";
     const { owner, campaignId } = await setup(artifact);
-    await expect(owner.action(api.trainingApprovals.approveVerdictCampaign, { campaignId })).rejects.toThrow(/no quality-eligible/i);
+    await expect(owner.action(api.trainingApprovals.approveVerdictCampaign, { campaignId })).rejects.toThrow(
+      "Training approval denied. Exclusions: fixture-only evidence (1). Import a non-fixture quality-eligible full-span run, collect a Strong verdict, then close and approve that review.",
+    );
   });
 
   test("private full-span evidence remains ineligible even after a positive verdict", async () => {
     const artifact = JSON.parse(JSON.stringify(fixture)) as { reviewer: { task: { privacy_class: string } } };
     artifact.reviewer.task.privacy_class = "confidential";
     const { owner, campaignId } = await setup(artifact);
-    await expect(owner.action(api.trainingApprovals.approveVerdictCampaign, { campaignId })).rejects.toThrow(/no quality-eligible/i);
+    await expect(owner.action(api.trainingApprovals.approveVerdictCampaign, { campaignId })).rejects.toThrow(
+      "Training approval denied. Exclusions: sensitive evidence (1). Use public or internal evidence with sensitive data removed, then review it again.",
+    );
   });
 
   test("approved same-task shared-prefix full spans produce a reviewer-safe DPO pair", async () => {
@@ -285,7 +291,9 @@ describe("#287 approved full-span training export", () => {
     await owner.mutation(api.agentTraceReview.decideMatchup, { matchupId, winner: "left", reasonTags: [] });
     const prepared = await owner.query(internal.trainingApprovals.prepareComparisonApproval, { campaignId });
     expect(prepared.candidates[0]?.exclusionReason).toBe("task_mismatch");
-    await expect(owner.action(api.trainingApprovals.approveComparisonCampaign, { campaignId })).rejects.toThrow(/no quality-eligible/i);
+    await expect(owner.action(api.trainingApprovals.approveComparisonCampaign, { campaignId })).rejects.toThrow(
+      "Training approval denied. Exclusions: different tasks (1). Compare attempts for the same task before trying again.",
+    );
   });
 
   test("approval snapshots exact projection bytes and ignores later mutable span pointers", async () => {

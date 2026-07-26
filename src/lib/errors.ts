@@ -150,6 +150,7 @@ export function friendlyError(err: unknown, fallback = "Something went wrong. Pl
     "Slot ",
     "Need at least",
     "You already have an active solo eval session",
+    "Training approval denied. Exclusions:",
   ];
   for (const prefix of passThroughPrefixes) {
     if (raw.includes(prefix)) {

@@ -241,7 +241,9 @@ describe("verdict review campaigns", () => {
     })).rejects.toThrow(/training approval/i);
     await expect(asOwner.action(api.trainingApprovals.approveVerdictCampaign, {
       campaignId,
-    })).rejects.toThrow(/no quality-eligible/i);
+    })).rejects.toThrow(
+      "Training approval denied. Exclusions: not strict full-span evidence (1). Import a quality-eligible mogil.harbor-evidence 1.0 run, collect a Strong verdict, then close and approve that review.",
+    );
   });
 
   test("rejects owner self-review, closes submissions, and resumes a guest idempotently", async () => {
