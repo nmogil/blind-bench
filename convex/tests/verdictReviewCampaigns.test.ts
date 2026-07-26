@@ -124,6 +124,7 @@ describe("verdict review campaigns", () => {
     });
     expect(reviewerState).toMatchObject({
       title: "Blind run review",
+      projectName: "Support quality",
       instructions: "Check correctness and policy compliance.",
       progress: { judged: 0, total: 2 },
       complete: false,
@@ -259,7 +260,9 @@ describe("verdict review campaigns", () => {
     await expect(asOwner.mutation(api.verdictReviewCampaigns.joinCampaign, {
       shareToken: ownerView.shareToken,
       displayName: "Owner",
-    })).rejects.toThrow(/guest window/i);
+    })).rejects.toThrow(
+      "You're an editor on this project. You cannot participate in blind evaluation here.",
+    );
 
     const joined = await asGuest1.mutation(api.verdictReviewCampaigns.joinCampaign, {
       shareToken: ownerView.shareToken,

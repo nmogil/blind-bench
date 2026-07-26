@@ -393,7 +393,9 @@ export const joinCampaign = mutation({
       )
       .unique();
     if (collaborator?.role === "owner" || collaborator?.role === "editor") {
-      throw new Error("Open this review link in a guest window to preserve blinding.");
+      throw new Error(
+        "You're an editor on this project. You cannot participate in blind evaluation here.",
+      );
     }
     const displayName = args.displayName.trim().slice(0, 80);
     if (!displayName) throw new Error("Add your display name before starting.");
@@ -439,6 +441,8 @@ export const getReview = query({
       args.sessionToken,
       { requireOpen: false },
     );
+    const project = await ctx.db.get(campaign.projectId);
+    if (!project) throw new Error("Review project is no longer available.");
     const decisions = await ctx.db
       .query("verdictReviewDecisions")
       .withIndex("by_campaign_and_user", (q) =>
@@ -448,6 +452,7 @@ export const getReview = query({
     const total = session.traceOrder?.length ?? campaign.itemCount;
     return {
       title: "Blind run review",
+      projectName: project.name,
       instructions: campaign.instructions,
       status: campaign.status,
       progress: { judged: decisions.length, total },

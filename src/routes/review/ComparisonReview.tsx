@@ -26,6 +26,12 @@ export function ComparisonReview() {
   const [started, setStarted] = useState(false);
   const [error, setError] = useState("");
 
+  useEffect(() => {
+    const previous = document.title;
+    document.title = "Evaluation";
+    return () => { document.title = previous; };
+  }, []);
+
   async function begin(event: React.FormEvent) {
     event.preventDefault();
     if (!name.trim()) return;
@@ -88,6 +94,10 @@ function ReviewDeck({ token }: { token: SessionToken }) {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (review?.projectName) document.title = `Evaluation — ${review.projectName}`;
+  }, [review?.projectName]);
 
   const position = review?.current?.position;
   const reviewStatus = review?.status;

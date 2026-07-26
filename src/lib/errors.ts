@@ -16,6 +16,8 @@ const friendlyMessages: Record<string, string> = {
   "User is not a collaborator on this project": "Collaborator not found.",
   "This URL is already taken": "This URL is already taken. Try another slug.",
   "Permission denied": "You don't have permission to do that.",
+  "You're an editor on this project. You cannot participate in blind evaluation here.":
+    "You're an editor on this project. You cannot participate in blind evaluation here.",
   "Not authenticated": "You need to sign in first.",
   "A variable named": "A variable with that name already exists.",
   "Only drafts can be edited":
