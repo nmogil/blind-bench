@@ -14,6 +14,9 @@ export const FIXTURE_STEPS = [
     toolName: "run_command",
     toolCallId: "call-1",
     privacyClass: "internal",
+    inputTokens: 80,
+    outputTokens: 40,
+    durationMs: 1_500,
     hasBody: true,
   },
   { stepIndex: 2, kind: "tool_result", toolName: "run_command", toolCallId: "call-1", hasBody: true },
@@ -97,8 +100,8 @@ export const FIXTURE_REVIEWABLE = [
   },
 ];
 
-// A blind reviewer's getTrace payload — provenance stripped by the backend
-// (harness/model/product undefined), projectName + usage retained.
+// A deliberately over-broad blind payload fixture. Reviewer components must
+// ignore the operational usage fields even if a stale backend sends them.
 export const FIXTURE_BLIND_MATCHUP = {
   projectName: "Support Router",
   divergenceStepIndex: 1,

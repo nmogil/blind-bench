@@ -75,6 +75,18 @@ export type HarborReviewerProjection = {
   };
   readonly integrity: { readonly status: string; readonly checksums: ReadonlyArray<string> };
 };
+
+/** One full-span event after removing reviewer-hidden wall-clock timing. */
+export type HarborBlindReviewerEvent = Omit<HarborReviewerEvent, "timestamp">;
+
+/** Full-span evidence allowed across the opaque blind-review boundary. */
+export type HarborBlindReviewerProjection = Omit<
+  HarborReviewerProjection,
+  "timing" | "events"
+> & {
+  readonly events: ReadonlyArray<HarborBlindReviewerEvent>;
+};
+
 export type ParsedHarborEvidence = {
   readonly run: {
     readonly stableId: string;
@@ -308,6 +320,41 @@ export function parseHarborReviewerProjection(raw: unknown): HarborReviewerProje
   const projection = row as HarborReviewerProjection;
   assertReviewerProjectionSafe(projection, []);
   return projection;
+}
+
+/** Remove operational timing before returning full-span evidence to a blind reviewer. */
+export function toBlindHarborReviewerProjection(
+  projection: HarborReviewerProjection,
+): HarborBlindReviewerProjection {
+  return {
+    taskPrompt: projection.taskPrompt,
+    taskRevision: projection.taskRevision,
+    events: projection.events.map((event) => ({
+      sequence: event.sequence,
+      kind: event.kind,
+      role: event.role,
+      content: event.content,
+      callId: event.callId,
+      toolName: event.toolName,
+      status: event.status,
+      arguments: event.arguments,
+      result: event.result,
+      error: event.error,
+      reason: event.reason,
+    })),
+    finalOutput: projection.finalOutput,
+    termination: projection.termination,
+    outcomes: projection.outcomes,
+    runQualification: projection.runQualification,
+    evidenceCompleteness: projection.evidenceCompleteness,
+    evidenceWarning: projection.evidenceWarning,
+    canJudgeTaskSuccess: projection.canJudgeTaskSuccess,
+    changedFiles: projection.changedFiles,
+    patch: projection.patch,
+    patchTruncated: projection.patchTruncated,
+    verifierEvidence: projection.verifierEvidence,
+    integrity: projection.integrity,
+  };
 }
 
 function stableStringify(value: unknown): string {

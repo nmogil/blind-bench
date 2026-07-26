@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 import { friendlyError } from "@/lib/errors";
 import { StepBody, StepList } from "./traceSteps";
 import { FullSpanReviewEvidence } from "./FullSpanReviewEvidence";
-import type { HarborReviewerProjection } from "@/lib/evals/harborEvidence";
+import type { HarborBlindReviewerProjection } from "@/lib/evals/harborEvidence";
 import { ArrowLeft, EyeOff, Route } from "lucide-react";
 
 const RATINGS = [
@@ -35,7 +35,7 @@ export function TraceTokenReviewBody({
   const trace = useQuery(api.agentTraceReviewSessions.getTrace, { token });
   const comments = useQuery(api.agentTraceReviewSessions.listComments, { token });
   const loadFullSpan = useAction(api.agentTraceReviewSessions.getFullSpanEvidence);
-  const [fullSpanEvidence, setFullSpanEvidence] = useState<HarborReviewerProjection | null | undefined>(undefined);
+  const [fullSpanEvidence, setFullSpanEvidence] = useState<HarborBlindReviewerProjection | null | undefined>(undefined);
 
   useEffect(() => {
     let cancelled = false;
@@ -59,15 +59,6 @@ export function TraceTokenReviewBody({
     );
   }
 
-  const usageBits: string[] = [];
-  if (trace.usage.totalTokens !== undefined) usageBits.push(`${trace.usage.totalTokens.toLocaleString()} tokens`);
-  if (trace.usage.costUsd !== undefined) usageBits.push(`$${trace.usage.costUsd.toFixed(4)}`);
-  if (trace.usage.durationMs !== undefined) {
-    usageBits.push(trace.usage.durationMs >= 1000
-      ? `${(trace.usage.durationMs / 1000).toFixed(1)}s`
-      : `${trace.usage.durationMs}ms`);
-  }
-
   return (
     <div className="mx-auto max-w-3xl p-6">
       {showBackLink && (
@@ -83,7 +74,6 @@ export function TraceTokenReviewBody({
         </div>
         <p className="mt-1 text-sm text-muted-foreground">
           {trace.stepCount} {trace.stepCount === 1 ? "step" : "steps"}
-          {usageBits.length > 0 && <> · {usageBits.join(" · ")}</>}
         </p>
       </header>
 

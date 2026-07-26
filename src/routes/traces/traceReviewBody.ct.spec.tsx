@@ -17,6 +17,9 @@ test("blind token review: no provenance, bias framing, verdict, and steps render
   await expect(component).toContainText("Your verdict");
   await expect(component).toContainText("Acceptable");
   await expect(component).toContainText("run_command");
+  await expect(component).not.toContainText("900 tokens");
+  await expect(component).not.toContainText("120 tokens");
+  await expect(component).not.toContainText("1.5s");
   const finalAnswer = component.getByText("Final answer", { exact: true });
   const verdict = component.getByText("Your verdict", { exact: true });
   expect((await finalAnswer.boundingBox())?.y).toBeLessThan((await verdict.boundingBox())?.y ?? 0);

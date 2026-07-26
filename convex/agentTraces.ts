@@ -29,7 +29,6 @@ import { requireAuth, requireProjectRole, isBlindReviewer } from "./lib/auth";
 import type { AgentRunTrace } from "./lib/agentTrace";
 import { redactValue } from "./lib/agentTrace";
 import { splitStep } from "./lib/agentTraceStorage";
-import { blindStepView, blindTraceView } from "./lib/blindProjection";
 import { ensureTraceSessionsForProjectReviewers } from "./lib/traceReviewSessions";
 
 const STEP_INSERT_CHUNK = 100;
@@ -458,10 +457,8 @@ export async function storeTraceSteps(
 // --- reads (auth + blind projection at the boundary) ------------------------
 
 /**
- * Parent metadata for one trace. For blind principals the full projection
- * (#266, `blindTraceView`) strips every direct identifier — harness, model,
- * provider, real ids, product, environment. Final answer, when present, is an
- * opaque storage URL — the blind blob for blind principals, the full otherwise.
+ * Parent metadata for owners and editors. Blind reviewers must use the opaque
+ * review-session API, which applies the reviewer projection before returning.
  */
 export const getTrace = query({
   args: { agentTraceId: v.id("agentTraces") },
@@ -469,12 +466,11 @@ export const getTrace = query({
     const trace = await ctx.db.get(args.agentTraceId);
     if (!trace) return null;
     await requireProjectRole(ctx, trace.projectId, ["owner", "editor", "evaluator"]);
-    const blind = await isBlindReviewer(ctx, trace.projectId);
-    if (blind) throw new Error("Use an opaque review session to access this trajectory.");
+    if (await isBlindReviewer(ctx, trace.projectId)) {
+      throw new Error("Use an opaque review session to access this trajectory.");
+    }
     const project = await ctx.db.get(trace.projectId);
-    const finalAnswerId = blind
-      ? trace.finalAnswerBlindStorageId
-      : trace.finalAnswerStorageId;
+    const finalAnswerId = trace.finalAnswerStorageId;
     const view = {
       _id: trace._id as string,
       // Eval project name (not harness/model provenance) — powers the
@@ -497,7 +493,7 @@ export const getTrace = query({
       },
       hasFinalAnswer: finalAnswerId != null,
     };
-    return blind ? blindTraceView(view) : view;
+    return view;
   },
 });
 
@@ -638,10 +634,8 @@ export const listReviewableTraces = query({
 });
 
 /**
- * Paginated step read — the ONLY way to read steps. Never returns a full trace.
- * Each page item carries inline scalars + a `hasBody` flag. Bodies are fetched
- * lazily via `getStepBody` (authenticated, blind-selected) — never handed out
- * as a raw storage URL, and no storage id ever appears in the result.
+ * Owner/editor paginated step read. Blind reviewers use the separate opaque
+ * session query, which projects every page before returning it.
  */
 export const listSteps = query({
   args: {
@@ -652,8 +646,9 @@ export const listSteps = query({
     const trace = await ctx.db.get(args.agentTraceId);
     if (!trace) throw new Error("Trace not found");
     await requireProjectRole(ctx, trace.projectId, ["owner", "editor", "evaluator"]);
-    const blind = await isBlindReviewer(ctx, trace.projectId);
-    if (blind) throw new Error("Use an opaque review session to page trajectory steps.");
+    if (await isBlindReviewer(ctx, trace.projectId)) {
+      throw new Error("Use an opaque review session to page trajectory steps.");
+    }
 
     const result = await ctx.db
       .query("agentTraceSteps")
@@ -661,7 +656,7 @@ export const listSteps = query({
       .paginate(args.paginationOpts);
 
     const page = result.page.map((row) => {
-      const bodyId = blind ? row.blindBodyStorageId : row.fullBodyStorageId;
+      const bodyId = row.fullBodyStorageId;
       const item = {
         stepIndex: row.stepIndex,
         kind: row.kind,
@@ -681,9 +676,7 @@ export const listSteps = query({
         // never handed out as a raw storage URL).
         hasBody: bodyId != null,
       };
-      // #266: blind principals get the identifier-scrubbed projection
-      // (aliased tool name, opaque call id, no wall-clock timestamp).
-      return blind ? blindStepView(item) : item;
+      return item;
     });
     return { ...result, page };
   },

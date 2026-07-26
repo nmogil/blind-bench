@@ -52,7 +52,7 @@ export function aliasToolName(name: string | undefined): string | undefined {
 /** A single `listSteps` page item (shape from agentTraces.listSteps). */
 export interface StepView {
   stepIndex: number;
-  kind: string;
+  kind: "message" | "tool_call" | "tool_result" | "state" | "policy_event";
   role?: string;
   toolName?: string;
   toolCallId?: string;
@@ -68,19 +68,32 @@ export interface StepView {
   hasBody?: boolean;
 }
 
+/** Step metadata allowed across an opaque blind-review boundary. */
+export type BlindStepView = Omit<
+  StepView,
+  "timestamp" | "inputTokens" | "outputTokens" | "durationMs"
+>;
+
 /**
  * Project one step for a blind principal: alias the tool name, replace the
- * provider tool-call id with an opaque per-trace positional token, and drop the
- * absolute timestamp (a direct timing identifier). The body is already the
- * blind blob (chosen upstream); `privacyClass` is kept so the UI can badge a
- * sensitive step.
+ * provider tool-call id with an opaque per-trace positional token, and drop
+ * timestamps, token counts, and duration. The body is already the blind blob
+ * (chosen upstream); `privacyClass` is kept so the UI can badge a sensitive
+ * step.
  */
-export function blindStepView(item: StepView): StepView {
+export function blindStepView(item: StepView): BlindStepView {
   return {
-    ...item,
+    stepIndex: item.stepIndex,
+    kind: item.kind,
+    role: item.role,
     toolName: aliasToolName(item.toolName),
     toolCallId: item.toolCallId != null ? `call-${item.stepIndex}` : undefined,
-    timestamp: undefined,
+    label: item.label,
+    policy: item.policy,
+    action: item.action,
+    reason: item.reason,
+    privacyClass: item.privacyClass,
+    hasBody: item.hasBody,
   };
 }
 
@@ -101,27 +114,22 @@ export interface TraceView {
   hasFinalAnswer: boolean;
 }
 
+/** Parent metadata allowed across an opaque blind-review boundary. */
+export type BlindTraceView = Pick<
+  TraceView,
+  "projectName" | "status" | "stepCount" | "privacyClass" | "hasFinalAnswer"
+>;
+
 /**
- * Project the parent metadata for a blind principal: strip every direct
- * identifier (harness, model, provider, real trace/session id, product,
- * environment). The Convex `_id` stays as the opaque handle the client uses to
- * page steps; usage rollups stay (aggregate numbers don't name the combo).
+ * Project parent metadata for a blind principal. Direct identifiers and
+ * operational metrics (tokens, cost, timing) stay owner-only.
  */
-export function blindTraceView(trace: TraceView): TraceView {
+export function blindTraceView(trace: TraceView): BlindTraceView {
   return {
-    _id: trace._id,
     projectName: trace.projectName,
-    traceId: undefined,
-    product: undefined,
-    module: undefined,
-    environment: undefined,
     status: trace.status,
     stepCount: trace.stepCount,
     privacyClass: trace.privacyClass,
-    model: undefined,
-    harnessName: undefined,
-    harnessVersion: undefined,
-    usage: trace.usage,
     hasFinalAnswer: trace.hasFinalAnswer,
   };
 }
