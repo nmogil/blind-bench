@@ -450,7 +450,9 @@ export const joinCampaign = mutation({
       )
       .unique();
     if (collaborator?.role === "owner" || collaborator?.role === "editor") {
-      throw new Error("Open this review link in a guest window to preserve blinding.");
+      throw new Error(
+        "You're an editor on this project. You cannot participate in blind evaluation here.",
+      );
     }
     const existing = await ctx.db
       .query("agentTraceReviewSessions")
@@ -614,6 +616,8 @@ export const getReview = query({
   args: { sessionToken: v.string() },
   handler: async (ctx, args) => {
     const { session, campaign } = await campaignSession(ctx, args.sessionToken);
+    const project = await ctx.db.get(campaign.projectId);
+    if (!project) throw new Error("Review project is no longer available.");
     const order = session.campaignOrder ?? [];
     const visibleCount = Math.min(session.visibleCount ?? INITIAL_BATCH_SIZE, order.length);
     const decisions = await decisionsForSession(ctx, session);
@@ -633,6 +637,7 @@ export const getReview = query({
       : null;
     return {
       title: "Blind comparison",
+      projectName: project.name,
       status: campaign.status,
       progress: {
         judged: decisions.size,

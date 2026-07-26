@@ -29,9 +29,14 @@ export function OrgLayout() {
     api.organizations.getOrgBySlug,
     orgSlug ? { slug: orgSlug } : "skip",
   );
+  const viewer = useQuery(api.users.viewer);
   const [showNewProject, setShowNewProject] = useState(false);
 
-  if (result === undefined) {
+  if (viewer?.isAnonymous) {
+    return <Navigate to="/eval" replace />;
+  }
+
+  if (result === undefined || viewer === undefined) {
     return (
       <div
         className="flex min-h-screen flex-col"

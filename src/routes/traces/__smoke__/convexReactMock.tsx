@@ -37,9 +37,29 @@ const FIXTURE_BODY = {
 const noop = () => {};
 const getBodyFn = async () => FIXTURE_BODY;
 const importPairedComparison = async () => ({ campaignId: "campaign-import-test" });
+const getComparisonContent = async () => ({
+  context: "Synthetic shared context",
+  firstCandidate: "First synthetic attempt",
+  secondCandidate: "Second synthetic attempt",
+});
 const noopMutation = async () => undefined;
 const createVerdictReview = async () => "verdict-review-test";
-const joinVerdictReview = async () => ({ sessionToken: "opaque-verdict-session" });
+const joinBlindCampaign = async (args: { readonly displayName: string }) => {
+  if (args.displayName === "Owner") {
+    throw new Error(
+      "You're an editor on this project. You cannot participate in blind evaluation here.",
+    );
+  }
+  return { sessionToken: "opaque-campaign-session" };
+};
+const joinVerdictReview = async (args: { readonly displayName: string }) => {
+  if (args.displayName === "Owner") {
+    throw new Error(
+      "You're an editor on this project. You cannot participate in blind evaluation here.",
+    );
+  }
+  return { sessionToken: "opaque-verdict-session" };
+};
 const promoteAcceptedRuns = async () => ({ added: 1, alreadyPresent: 0, excluded: 0 });
 const approveTraining = async () => ({ approvalId: "approval-test", eligibleCount: 1, excludedCount: 0 });
 const createImportProject = async () => ({ orgSlug: "test-org", projectId: "test-project" });
@@ -58,6 +78,7 @@ export function useAction(action?: unknown) {
   try {
     const name = getFunctionName(action as never);
     if (name === "comparisonCampaigns:importPairedCsv") return importPairedComparison;
+    if (name === "comparisonCampaigns:getCurrentContent") return getComparisonContent;
     if (name === "exports:generateExport") return async () => ({ exportId: "export-1", rowCount: 1, excludedCount: 0, manifest: {} });
     if (name === "exports:downloadExport") return async () => ({ url: "data:application/json,fixture", manifestUrl: "data:application/json,manifest" });
     if (name === "trainingApprovals:approveVerdictCampaign" || name === "trainingApprovals:approveComparisonCampaign") return approveTraining;
@@ -73,6 +94,7 @@ export function useMutation(mutation?: unknown) {
     if (name === "projects:createForImport") return createImportProject;
     if (name === "verdictReviewCampaigns:create") return createVerdictReview;
     if (name === "verdictReviewCampaigns:joinCampaign") return joinVerdictReview;
+    if (name === "comparisonCampaigns:joinCampaign") return joinBlindCampaign;
     if (name === "verdictReviewCampaigns:promoteAcceptedRuns") return promoteAcceptedRuns;
   } catch {
     // Keep unrelated component-test mutations as stable no-ops.
@@ -189,8 +211,28 @@ export const FIXTURE_OWNER_VERDICT_REVIEW = {
 export const FIXTURE_REVIEW_DECK = {
   status: "open",
   complete: false,
+  projectName: "Synthetic support quality",
   instructions: "Check whether the run resolved the request.",
   progress: { judged: 0, total: 1 },
+};
+
+export const FIXTURE_COMPARISON_REVIEW_DECK = {
+  title: "Blind comparison",
+  projectName: "Synthetic support quality",
+  status: "open",
+  progress: { judged: 0, visible: 1, total: 1 },
+  batchComplete: false,
+  allComplete: false,
+  current: {
+    position: 0,
+    firstLabel: "A",
+    secondLabel: "B",
+    firstSide: "left",
+    secondSide: "right",
+    comparable: true,
+    divergenceStepIndex: 1,
+    candidateStep: { stepIndex: 1, kind: "message" },
+  },
 };
 
 export const FIXTURE_COMPARISON_REVIEWS = [
@@ -230,6 +272,8 @@ export function useConvexAuth() {
 export function useQuery(query: unknown) {
   try {
     switch (getFunctionName(query as never)) {
+      case "users:viewer":
+        return { _id: "anonymous-reviewer", isAnonymous: true };
       case "agentTraceReviewSessions:listMine":
         return FIXTURE_REVIEWABLE;
       case "agentTraces:listTraces":
@@ -245,6 +289,8 @@ export function useQuery(query: unknown) {
         return { canApprove: true, approval: null };
       case "comparisonCampaigns:listCampaigns":
         return FIXTURE_COMPARISON_REVIEWS;
+      case "comparisonCampaigns:getReview":
+        return FIXTURE_COMPARISON_REVIEW_DECK;
       case "exports:listExports":
         return [
           { _id: "export-revoked", source: "trajectory", format: "sft", rowCount: 1, excludedCount: 0, manifest: null, createdAt: 2, expired: false, availability: "revoked" },

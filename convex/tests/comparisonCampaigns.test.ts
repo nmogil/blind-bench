@@ -133,6 +133,12 @@ describe("blind comparison campaigns", () => {
       campaignId: imported.campaignId,
     });
 
+    await expect(asOwner.mutation(api.comparisonCampaigns.joinCampaign, {
+      shareToken: ownerView.shareToken,
+      displayName: "Owner",
+    })).rejects.toThrow(
+      "You're an editor on this project. You cannot participate in blind evaluation here.",
+    );
     await expect(asGuest.mutation(api.comparisonCampaigns.joinCampaign, {
       shareToken: ownerView.shareToken,
       displayName: "   ",
@@ -152,6 +158,7 @@ describe("blind comparison campaigns", () => {
     });
     expect(review).toMatchObject({
       title: "Blind comparison",
+      projectName: "Marcia SMS",
       status: "open",
       progress: { judged: 0, visible: 2, total: 2 },
       current: {
@@ -165,7 +172,6 @@ describe("blind comparison campaigns", () => {
     expect(serialized).not.toContain("agentTraceId");
     expect(serialized).not.toContain("matchupId");
     expect(serialized).not.toContain("4o vs Luna");
-    expect(serialized).not.toContain("Marcia SMS");
     expect(serialized).not.toContain("gpt-4o");
     expect(serialized).not.toContain("luna");
     expect(serialized).not.toContain(ids.projectId);

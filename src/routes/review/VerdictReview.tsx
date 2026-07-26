@@ -19,7 +19,9 @@ export function VerdictReview() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    document.title = "Blind run review — Blind Bench";
+    const previous = document.title;
+    document.title = "Evaluation";
+    return () => { document.title = previous; };
   }, []);
 
   async function begin(event: React.FormEvent) {
@@ -83,6 +85,9 @@ function JoinedReview({ shareToken, reviewerName }: { readonly shareToken: strin
 
 function ReviewDeck({ token }: { readonly token: string }) {
   const review = useQuery(api.verdictReviewCampaigns.getReview, { sessionToken: token });
+  useEffect(() => {
+    if (review?.projectName) document.title = `Evaluation — ${review.projectName}`;
+  }, [review?.projectName]);
   if (review === undefined) return <ReviewShell><p className="text-sm text-muted-foreground">Loading next run…</p></ReviewShell>;
   if (review.status === "closed") {
     return <ReviewShell><Completion icon={Lock} title="Review closed" detail="The workspace owner closed this review. Your saved judgments are preserved." /></ReviewShell>;
