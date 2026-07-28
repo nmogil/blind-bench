@@ -232,6 +232,12 @@ function FullSpanIngestCard({ apiBaseUrl }: { apiBaseUrl: string }) {
 }
 
 function AutomationApiCard({ apiBaseUrl }: { apiBaseUrl: string }) {
+  const comparisonExample = [
+    `curl -X POST "${apiBaseUrl}/api/v1/comparisons?name=Baseline%20vs%20candidate" \\`,
+    `  -H "Authorization: Bearer <automation-token>" \\`,
+    `  -H "Content-Type: text/csv" \\`,
+    `  --data-binary @paired-comparison.csv`,
+  ].join("\n");
   const createExample = [
     `curl -X POST ${apiBaseUrl}/api/v1/reviews \\`,
     `  -H "Authorization: Bearer <automation-token>" \\`,
@@ -254,9 +260,18 @@ function AutomationApiCard({ apiBaseUrl }: { apiBaseUrl: string }) {
       <CardContent className="space-y-4 text-sm text-muted-foreground">
         <p>
           Issue an <strong className="text-foreground">Automation</strong> token,
-          upload records, then create an open blind review from their stable trace
-          IDs. The API returns an opaque reviewer URL you can share immediately.
+          then either upload a strict paired CSV directly or create an open blind
+          review from uploaded stable trace IDs. Paired uploads require both{" "}
+          <code className="text-foreground">traces:write</code> and{" "}
+          <code className="text-foreground">reviews:write</code>. The API returns
+          an opaque reviewer URL you can share immediately.
         </p>
+        <div className="relative">
+          <pre className="overflow-x-auto rounded-lg border bg-muted/30 p-3 pr-12 font-mono text-xs text-foreground">
+            {comparisonExample}
+          </pre>
+          <CopyButton text={comparisonExample} label="Copy paired CSV curl" variant="overlay" />
+        </div>
         <div className="relative">
           <pre className="overflow-x-auto rounded-lg border bg-muted/30 p-3 pr-12 font-mono text-xs text-foreground">
             {createExample}
@@ -264,6 +279,7 @@ function AutomationApiCard({ apiBaseUrl }: { apiBaseUrl: string }) {
           <CopyButton text={createExample} label="Copy curl" variant="overlay" />
         </div>
         <div className="grid gap-2 rounded-lg border p-3 font-mono text-xs text-foreground">
+          <span>POST /api/v1/comparisons?name= — upload paired CSV and open</span>
           <span>POST /api/v1/reviews — create and open</span>
           <span>GET /api/v1/reviews?id=&lt;review_id&gt; — safe aggregate status</span>
           <span>POST /api/v1/reviews/close — close and preserve judgments</span>

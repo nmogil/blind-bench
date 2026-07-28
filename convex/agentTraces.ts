@@ -218,6 +218,19 @@ export const insertTraceParentForIngest = internalMutation({
   },
 });
 
+/** Read one token/browser-imported trace while a sibling action finishes it. */
+export const getImportTraceStatus = internalQuery({
+  args: {
+    projectId: v.id("projects"),
+    agentTraceId: v.id("agentTraces"),
+  },
+  handler: async (ctx, args) => {
+    const trace = await ctx.db.get(args.agentTraceId);
+    if (!trace || trace.projectId !== args.projectId) return null;
+    return trace.status;
+  },
+});
+
 /** Insert a chunk of step rows for an already-created parent. */
 export const insertSteps = internalMutation({
   args: {

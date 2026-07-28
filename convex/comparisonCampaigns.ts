@@ -1,7 +1,8 @@
 /**
  * Self-serve paired comparison campaigns over the existing agent-trace spine.
  *
- * The owner imports two candidates per shared context. Reviewers later redeem a
+ * An owner/editor or scoped project token imports two candidates per shared
+ * context. Reviewers later redeem a
  * campaign share token for their own opaque, user-bound review session; the
  * share token itself never authorizes trace content or decisions.
  */
@@ -12,11 +13,13 @@ import {
   internalQuery,
   mutation,
   query,
+  type ActionCtx,
   type MutationCtx,
   type QueryCtx,
 } from "./_generated/server";
-import { api, internal } from "./_generated/api";
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
+import { storeTraceSteps } from "./agentTraces";
 import { requireAuth, requireProjectRole } from "./lib/auth";
 import { generateToken } from "./lib/crypto";
 import { fisherYatesShuffle } from "./lib/shuffle";
@@ -24,24 +27,52 @@ import {
   parsePairedComparisonCsv,
   type PairedComparisonCsvSummary,
 } from "./lib/pairedComparisonCsv";
+import type { AgentRunTrace } from "./lib/agentTrace";
 import { renderStep, type StepMeta } from "./lib/trainingExport";
 
-const MAX_BYTES = 8 * 1024 * 1024;
+/** Exact UTF-8 byte limit shared by browser and HTTP paired CSV imports. */
+export const PAIRED_COMPARISON_CSV_MAX_BYTES = 8 * 1024 * 1024;
 const INITIAL_BATCH_SIZE = 5;
 type ReadCtx = QueryCtx | MutationCtx;
 
+type CampaignStatus = "importing" | "draft" | "open" | "closed";
+
 interface CampaignReservation {
   readonly campaignId: Id<"comparisonCampaigns">;
-  readonly status: "importing" | "draft" | "open" | "closed";
+  readonly status: CampaignStatus;
   readonly rawPayloadStorageId?: Id<"_storage">;
   readonly existing: boolean;
 }
 
-interface ImportResult {
+/** Content-free result of the shared paired-comparison import use case. */
+export interface ComparisonImportResult {
+  readonly campaignId: Id<"comparisonCampaigns">;
+  readonly status: "draft" | "open" | "closed";
+  readonly caseCount: number;
+  readonly importedCases: number;
+  readonly deduped: boolean;
+  readonly shareToken: string;
+  readonly summary: PairedComparisonCsvSummary;
+}
+
+interface BrowserComparisonImportResult {
   readonly campaignId: Id<"comparisonCampaigns">;
   readonly importedCases: number;
   readonly deduped: boolean;
   readonly summary: PairedComparisonCsvSummary;
+}
+
+/** Expected, content-safe paired-comparison import rejection. */
+export class ComparisonImportError extends Error {
+  readonly _tag = "ComparisonImportError" as const;
+
+  constructor(
+    readonly status: 400 | 409 | 413,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ComparisonImportError";
+  }
 }
 
 async function sha256(value: string): Promise<string> {
@@ -52,18 +83,27 @@ async function sha256(value: string): Promise<string> {
     .join("");
 }
 
-/** Reserve an idempotent campaign import before the action writes storage. */
-export const reserveImport = internalMutation({
-  args: {
-    projectId: v.id("projects"),
-    name: v.string(),
-    importKey: v.string(),
-  },
-  handler: async (ctx, args): Promise<CampaignReservation> => {
+/** Resolve the signed-in browser actor before entering the shared importer. */
+export const authorizeImport = internalQuery({
+  args: { projectId: v.id("projects") },
+  handler: async (ctx, args) => {
     const { userId } = await requireProjectRole(ctx, args.projectId, [
       "owner",
       "editor",
     ]);
+    return { userId };
+  },
+});
+
+/** Reserve an idempotent campaign after the caller derives its trusted actor. */
+export const reserveImport = internalMutation({
+  args: {
+    projectId: v.id("projects"),
+    createdById: v.id("users"),
+    name: v.string(),
+    importKey: v.string(),
+  },
+  handler: async (ctx, args): Promise<CampaignReservation> => {
     const existing = await ctx.db
       .query("comparisonCampaigns")
       .withIndex("by_project_import", (q) =>
@@ -80,140 +120,315 @@ export const reserveImport = internalMutation({
     }
     const campaignId = await ctx.db.insert("comparisonCampaigns", {
       projectId: args.projectId,
-      name: args.name.trim(),
+      name: args.name,
       status: "importing",
       shareToken: generateToken(),
       importKey: args.importKey,
       caseCount: 0,
       judgmentCount: 0,
-      createdById: userId,
+      createdById: args.createdById,
       createdAt: Date.now(),
     });
     return { campaignId, status: "importing", existing: false };
   },
 });
 
-/** Attach the retained raw CSV once; retries never allocate another blob. */
+/** Attach the retained raw CSV once; racing retries discard their extra blob. */
 export const attachRawPayload = internalMutation({
   args: {
+    projectId: v.id("projects"),
     campaignId: v.id("comparisonCampaigns"),
     storageId: v.id("_storage"),
   },
   handler: async (ctx, args) => {
     const campaign = await ctx.db.get(args.campaignId);
-    if (!campaign) throw new Error("Comparison campaign not found.");
-    await requireProjectRole(ctx, campaign.projectId, ["owner", "editor"]);
-    if (campaign.rawPayloadStorageId === undefined) {
-      await ctx.db.patch(campaign._id, { rawPayloadStorageId: args.storageId });
+    if (!campaign || campaign.projectId !== args.projectId) {
+      throw new Error("Comparison campaign not found.");
     }
+    if (campaign.rawPayloadStorageId !== undefined) return { attached: false };
+    await ctx.db.patch(campaign._id, { rawPayloadStorageId: args.storageId });
+    return { attached: true };
   },
 });
 
-/** Mark a fully materialized import ready for owner review. */
+/** Finalize one materialized campaign, optionally opening it for review. */
 export const finalizeImport = internalMutation({
-  args: { campaignId: v.id("comparisonCampaigns") },
+  args: {
+    projectId: v.id("projects"),
+    campaignId: v.id("comparisonCampaigns"),
+    open: v.boolean(),
+  },
   handler: async (ctx, args) => {
     const campaign = await ctx.db.get(args.campaignId);
-    if (!campaign) throw new Error("Comparison campaign not found.");
-    await requireProjectRole(ctx, campaign.projectId, ["owner", "editor"]);
+    if (!campaign || campaign.projectId !== args.projectId) {
+      throw new Error("Comparison campaign not found.");
+    }
     const matchups = await ctx.db
       .query("agentTraceMatchups")
       .withIndex("by_campaign", (q) => q.eq("campaignId", campaign._id))
       .collect();
-    await ctx.db.patch(campaign._id, { status: "draft", caseCount: matchups.length });
+    const status = campaign.status === "importing"
+      ? (args.open ? "open" as const : "draft" as const)
+      : campaign.status === "draft" && args.open
+        ? "open" as const
+        : campaign.status;
+    await ctx.db.patch(campaign._id, {
+      status,
+      caseCount: matchups.length,
+      ...(status === "open" && campaign.openedAt === undefined
+        ? { openedAt: Date.now() }
+        : {}),
+    });
+    return {
+      status,
+      caseCount: matchups.length,
+      shareToken: campaign.shareToken,
+    };
   },
 });
 
+async function waitForImportedTrace(
+  ctx: ActionCtx,
+  projectId: Id<"projects">,
+  agentTraceId: Id<"agentTraces">,
+): Promise<"ready" | "missing"> {
+  let delayMs = 20;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const status = await ctx.runQuery(
+      internal.agentTraces.getImportTraceStatus,
+      { projectId, agentTraceId },
+    );
+    if (status === null) return "missing";
+    if (status === "ready") return "ready";
+    if (status === "failed") {
+      throw new ComparisonImportError(409, "Candidate trace import did not complete.");
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+    delayMs = Math.min(delayMs * 2, 1_000);
+  }
+  throw new ComparisonImportError(409, "Comparison import is still in progress.");
+}
+
+async function persistImportedTrace(
+  ctx: ActionCtx,
+  projectId: Id<"projects">,
+  importedById: Id<"users">,
+  trace: AgentRunTrace,
+  remainingRestarts = 2,
+): Promise<Id<"agentTraces">> {
+  const parent = await ctx.runMutation(
+    internal.agentTraces.insertTraceParentForIngest,
+    {
+      projectId,
+      importedById,
+      traceId: trace.trace_id,
+      harnessName: trace.harness.name,
+      harnessVersion: trace.harness.version,
+      harnessSdk: trace.harness.sdk,
+      product: trace.product,
+      module: trace.module,
+      environment: trace.environment,
+      model: trace.model,
+      runId: trace.run_id,
+      stepCount: trace.steps.length,
+      privacyClass: trace.privacy.class,
+      costUsd: trace.usage.cost_usd,
+      durationMs: trace.usage.duration_ms,
+      totalTokens: trace.usage.total_tokens,
+    },
+  );
+  if (!parent.deduped) {
+    await storeTraceSteps(ctx, parent.agentTraceId, trace);
+    return parent.agentTraceId;
+  }
+  const existing = await waitForImportedTrace(ctx, projectId, parent.agentTraceId);
+  if (existing === "ready") return parent.agentTraceId;
+  if (remainingRestarts === 0) {
+    throw new ComparisonImportError(409, "Candidate trace import did not complete.");
+  }
+  return await persistImportedTrace(
+    ctx,
+    projectId,
+    importedById,
+    trace,
+    remainingRestarts - 1,
+  );
+}
+
 /**
- * Import a strict paired CSV as two candidate traces and one comparable matchup
- * per valid row. The result is content-free and safe to render as a receipt.
+ * Parse, retain, materialize, and optionally open one strict paired CSV. Both
+ * browser auth and project-token HTTP auth enter through this use-case seam.
  */
+export async function importPairedComparisonCsv(
+  ctx: ActionCtx,
+  input: {
+    readonly projectId: Id<"projects">;
+    readonly actorUserId: Id<"users">;
+    readonly name: string;
+    readonly csv: string;
+    readonly open: boolean;
+  },
+): Promise<ComparisonImportResult> {
+  const name = input.name.trim();
+  if (!name || name.length > 120) {
+    throw new ComparisonImportError(400, "Comparison name must be 1 to 120 characters.");
+  }
+  const inputBytes = new TextEncoder().encode(input.csv).byteLength;
+  if (inputBytes > PAIRED_COMPARISON_CSV_MAX_BYTES) {
+    throw new ComparisonImportError(413, "Paired CSV is over the 8 MiB upload limit.");
+  }
+
+  let batch: ReturnType<typeof parsePairedComparisonCsv>;
+  try {
+    batch = parsePairedComparisonCsv(input.csv);
+  } catch (cause: unknown) {
+    throw new ComparisonImportError(
+      400,
+      cause instanceof Error ? cause.message : "Paired CSV is invalid.",
+    );
+  }
+  if (batch.summary.invalid > 0) {
+    throw new ComparisonImportError(
+      400,
+      `Paired CSV has ${batch.summary.invalid} invalid row${batch.summary.invalid === 1 ? "" : "s"} (${batch.summary.invalidRows.join(", ")}). Fix every row and import again.`,
+    );
+  }
+  if (batch.cases.length === 0) {
+    throw new ComparisonImportError(400, "Paired CSV has no complete candidate pairs to import.");
+  }
+
+  const importKey = await sha256(input.csv);
+  const reservation: CampaignReservation = await ctx.runMutation(
+    internal.comparisonCampaigns.reserveImport,
+    {
+      projectId: input.projectId,
+      createdById: input.actorUserId,
+      name,
+      importKey,
+    },
+  );
+  if (reservation.status === "closed" && input.open) {
+    throw new ComparisonImportError(409, "Comparison is closed and cannot be reopened.");
+  }
+  if (reservation.existing && reservation.status !== "importing") {
+    const completed = await ctx.runMutation(
+      internal.comparisonCampaigns.finalizeImport,
+      {
+        projectId: input.projectId,
+        campaignId: reservation.campaignId,
+        open: input.open,
+      },
+    );
+    if (input.open && completed.status !== "open") {
+      throw new ComparisonImportError(409, "Comparison is not open for review.");
+    }
+    return {
+      campaignId: reservation.campaignId,
+      status: completed.status,
+      caseCount: completed.caseCount,
+      importedCases: 0,
+      deduped: true,
+      shareToken: completed.shareToken,
+      summary: batch.summary,
+    };
+  }
+
+  if (reservation.rawPayloadStorageId === undefined) {
+    const storageId = await ctx.storage.store(
+      new Blob([input.csv], { type: "text/csv" }),
+    );
+    try {
+      const attachment = await ctx.runMutation(
+        internal.comparisonCampaigns.attachRawPayload,
+        {
+          projectId: input.projectId,
+          campaignId: reservation.campaignId,
+          storageId,
+        },
+      );
+      if (!attachment.attached) await ctx.storage.delete(storageId);
+    } catch (cause: unknown) {
+      await ctx.storage.delete(storageId);
+      throw cause;
+    }
+  }
+
+  for (let index = 0; index < batch.cases.length; index++) {
+    const item = batch.cases[index];
+    if (!item) continue;
+    // Keep each pair ordered to stay within Convex action storage/write limits.
+    const leftTraceId = await persistImportedTrace(
+      ctx,
+      input.projectId,
+      input.actorUserId,
+      item.candidateA,
+    );
+    const rightTraceId = await persistImportedTrace(
+      ctx,
+      input.projectId,
+      input.actorUserId,
+      item.candidateB,
+    );
+    await ctx.runMutation(internal.agentTraceReview.createMatchupForImport, {
+      projectId: input.projectId,
+      leftTraceId,
+      rightTraceId,
+      divergenceStepIndex: 1,
+      leftBlindLabel: "A",
+      rightBlindLabel: "B",
+      campaignId: reservation.campaignId,
+      caseKey: item.caseKey,
+      segment: item.segment,
+      sortOrder: index,
+    });
+  }
+
+  const completed = await ctx.runMutation(
+    internal.comparisonCampaigns.finalizeImport,
+    {
+      projectId: input.projectId,
+      campaignId: reservation.campaignId,
+      open: input.open,
+    },
+  );
+  if (input.open && completed.status !== "open") {
+    throw new ComparisonImportError(409, "Comparison is not open for review.");
+  }
+  return {
+    campaignId: reservation.campaignId,
+    status: completed.status,
+    caseCount: completed.caseCount,
+    importedCases: batch.cases.length,
+    deduped: false,
+    shareToken: completed.shareToken,
+    summary: batch.summary,
+  };
+}
+
+/** Browser-authenticated paired CSV import; completed campaigns remain drafts. */
 export const importPairedCsv = action({
   args: {
     projectId: v.id("projects"),
     name: v.string(),
     csv: v.string(),
   },
-  handler: async (ctx, args): Promise<ImportResult> => {
-    await ctx.runQuery(internal.agentTraces.authorizePersist, {
-      projectId: args.projectId,
-    });
-    if (!args.name.trim()) throw new Error("Add a comparison name.");
-    const inputBytes = new TextEncoder().encode(args.csv).byteLength;
-    if (inputBytes > MAX_BYTES) {
-      throw new Error("Paired CSV is over the 8 MB upload limit.");
-    }
-    const batch = parsePairedComparisonCsv(args.csv);
-    if (batch.summary.invalid > 0) {
-      throw new Error(
-        `Paired CSV has ${batch.summary.invalid} invalid row${batch.summary.invalid === 1 ? "" : "s"} (${batch.summary.invalidRows.join(", ")}). Fix every row and import again.`,
-      );
-    }
-    if (batch.cases.length === 0) {
-      throw new Error("Paired CSV has no complete candidate pairs to import.");
-    }
-    const importKey = await sha256(args.csv);
-    const reservation: CampaignReservation = await ctx.runMutation(
-      internal.comparisonCampaigns.reserveImport,
-      {
-        projectId: args.projectId,
-        name: args.name,
-        importKey,
-      },
+  handler: async (ctx, args): Promise<BrowserComparisonImportResult> => {
+    const principal = await ctx.runQuery(
+      internal.comparisonCampaigns.authorizeImport,
+      { projectId: args.projectId },
     );
-    if (reservation.existing && reservation.status !== "importing") {
-      return {
-        campaignId: reservation.campaignId,
-        importedCases: 0,
-        deduped: true,
-        summary: batch.summary,
-      };
-    }
-
-    if (reservation.rawPayloadStorageId === undefined) {
-      const storageId = await ctx.storage.store(
-        new Blob([args.csv], { type: "text/csv" }),
-      );
-      await ctx.runMutation(internal.comparisonCampaigns.attachRawPayload, {
-        campaignId: reservation.campaignId,
-        storageId,
-      });
-    }
-
-    for (let index = 0; index < batch.cases.length; index++) {
-      const item = batch.cases[index];
-      if (!item) continue;
-      // Keep the pair ordered: Convex actions share bounded storage/write
-      // resources, and each trace already stores its steps in bounded chunks.
-      const candidateA = await ctx.runAction(api.agentTraces.persistTrace, {
-        projectId: args.projectId,
-        trace: item.candidateA,
-      });
-      const candidateB = await ctx.runAction(api.agentTraces.persistTrace, {
-        projectId: args.projectId,
-        trace: item.candidateB,
-      });
-      await ctx.runMutation(api.agentTraceReview.createMatchup, {
-        leftTraceId: candidateA.agentTraceId,
-        rightTraceId: candidateB.agentTraceId,
-        divergenceStepIndex: 1,
-        leftBlindLabel: "A",
-        rightBlindLabel: "B",
-        campaignId: reservation.campaignId,
-        caseKey: item.caseKey,
-        segment: item.segment,
-        sortOrder: index,
-      });
-    }
-
-    await ctx.runMutation(internal.comparisonCampaigns.finalizeImport, {
-      campaignId: reservation.campaignId,
+    const result = await importPairedComparisonCsv(ctx, {
+      projectId: args.projectId,
+      actorUserId: principal.userId,
+      name: args.name,
+      csv: args.csv,
+      open: false,
     });
     return {
-      campaignId: reservation.campaignId,
-      importedCases: batch.cases.length,
-      deduped: false,
-      summary: batch.summary,
+      campaignId: result.campaignId,
+      importedCases: result.importedCases,
+      deduped: result.deduped,
+      summary: result.summary,
     };
   },
 });
