@@ -8,6 +8,7 @@ const HELP = `Blind Bench customer CLI
 Usage:
   npm run blindbench -- upload <eval-record.json>
   npm run blindbench -- comparison-upload <paired.csv> --name <name>
+  npm run blindbench -- comparison-close --comparison-id <id>
   npm run blindbench -- create --name <name> --idempotency-key <key> --trace-id <id> [--trace-id <id> ...] [--instructions <text>]
   npm run blindbench -- status --review-id <id>
   npm run blindbench -- close --review-id <id>
@@ -26,6 +27,7 @@ type ParsedCommand =
   | { readonly kind: "help" }
   | { readonly kind: "upload"; readonly path: string }
   | { readonly kind: "comparison-upload"; readonly path: string; readonly name: string }
+  | { readonly kind: "comparison-close"; readonly comparisonId: string }
   | { readonly kind: "create"; readonly name: string; readonly instructions?: string; readonly idempotencyKey: string; readonly traceIds: ReadonlyArray<string> }
   | { readonly kind: "status"; readonly reviewId: string }
   | { readonly kind: "close"; readonly reviewId: string };
@@ -67,6 +69,15 @@ export function parseArgs(argv: ReadonlyArray<string>): ParseOutcome {
       return { ok: false, error: "comparison-upload requires --name with 1 to 120 characters" };
     }
     return { ok: true, command: { kind: "comparison-upload", path, name } };
+  }
+  if (command === "comparison-close") {
+    const flags = parseFlags(argv.slice(1), new Set(["--comparison-id"]));
+    if (!(flags instanceof Map)) return flags;
+    const comparisonId = flags.get("--comparison-id")?.[0]?.trim() ?? "";
+    if (!comparisonId) {
+      return { ok: false, error: "comparison-close requires --comparison-id" };
+    }
+    return { ok: true, command: { kind: "comparison-close", comparisonId } };
   }
   if (command === "create") {
     const flags = parseFlags(argv.slice(1), new Set(["--name", "--instructions", "--idempotency-key", "--trace-id"]), new Set(["--trace-id"]));
@@ -147,6 +158,15 @@ function validateComparisonResponse(record: Record<string, unknown>): void {
   } catch {
     throw new Error("Blind Bench returned an invalid response.");
   }
+}
+
+function validateComparisonCloseResponse(record: Record<string, unknown>): void {
+  requireString(record, "comparison_id");
+  if (requireString(record, "status") !== "closed") {
+    throw new Error("Blind Bench returned an invalid response.");
+  }
+  requireCount(record, "case_count");
+  requireCount(record, "judgment_count");
 }
 
 function validateCreateResponse(record: Record<string, unknown>): void {
@@ -251,6 +271,22 @@ export async function runCli(
         `Comparison ${safeString(result, "comparison_id")} is open: cases=${safeNumber(result, "case_count")} imported=${safeNumber(result, "imported_cases")} deduped=${result.deduped === true ? 1 : 0}.`,
       );
       io.out(`Reviewer URL: ${safeString(result, "review_url")}`);
+      return 0;
+    }
+    if (parsed.command.kind === "comparison-close") {
+      const result = await request(
+        fetcher,
+        `${baseUrl}/api/v1/comparisons/close`,
+        token,
+        {
+          method: "POST",
+          body: JSON.stringify({ comparison_id: parsed.command.comparisonId }),
+        },
+      );
+      validateComparisonCloseResponse(result);
+      io.out(
+        `Comparison ${safeString(result, "comparison_id")} is closed: cases=${safeNumber(result, "case_count")} judgments=${safeNumber(result, "judgment_count")}.`,
+      );
       return 0;
     }
     if (parsed.command.kind === "upload") {

@@ -608,6 +608,50 @@ export const openCampaign = mutation({
   },
 });
 
+/** Idempotently close a project-token-owned campaign with a safe receipt. */
+export const closeCampaignForToken = internalMutation({
+  args: { token: v.string(), comparisonId: v.string() },
+  handler: async (ctx, args) => {
+    const tokenRow = await ctx.db
+      .query("ingestTokens")
+      .withIndex("by_token", (q) => q.eq("token", args.token))
+      .unique();
+    if (!tokenRow || tokenRow.revokedAt !== undefined) {
+      return { ok: false as const, status: 401 as const, error: "Invalid or revoked API token" };
+    }
+    if (!(tokenRow.scopes ?? []).includes("reviews:write")) {
+      return { ok: false as const, status: 403 as const, error: "Token lacks reviews:write scope" };
+    }
+    const campaignId = ctx.db.normalizeId("comparisonCampaigns", args.comparisonId);
+    if (!campaignId) {
+      return { ok: false as const, status: 404 as const, error: "Comparison not found" };
+    }
+    const campaign = await ctx.db.get(campaignId);
+    if (!campaign || campaign.projectId !== tokenRow.projectId) {
+      return { ok: false as const, status: 404 as const, error: "Comparison not found" };
+    }
+    if (campaign.status === "draft" || campaign.status === "importing") {
+      return { ok: false as const, status: 409 as const, error: "Comparison is not open" };
+    }
+    if (campaign.status === "open") {
+      await ctx.db.patch(campaign._id, {
+        status: "closed",
+        closedAt: Date.now(),
+      });
+    }
+    await ctx.db.patch(tokenRow._id, { lastUsedAt: Date.now() });
+    return {
+      ok: true as const,
+      summary: {
+        comparison_id: campaign._id,
+        status: "closed" as const,
+        case_count: campaign.caseCount ?? 0,
+        judgment_count: campaign.judgmentCount ?? 0,
+      },
+    };
+  },
+});
+
 /** Stop new and in-progress judgments while preserving results and exports. */
 export const closeCampaign = mutation({
   args: { campaignId: v.id("comparisonCampaigns") },

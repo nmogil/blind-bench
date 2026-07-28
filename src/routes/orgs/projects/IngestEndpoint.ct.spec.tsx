@@ -34,6 +34,7 @@ test("data sources exposes least-privilege automation tokens and customer API gu
   await expect(component).toContainText("Scopes: traces:write, reviews:write, reviews:read.");
   await expect(component.getByText("Automate blind review cycles", { exact: true })).toBeVisible();
   await expect(component).toContainText("POST /api/v1/comparisons?name= — upload paired CSV and open");
+  await expect(component).toContainText("POST /api/v1/comparisons/close — close and preserve judgments");
   await expect(component).toContainText("POST /api/v1/reviews — create and open");
   await expect(component).toContainText("native-case-123");
 });

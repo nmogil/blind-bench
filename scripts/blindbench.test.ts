@@ -38,6 +38,15 @@ describe("Blind Bench customer CLI", () => {
           name: "Synthetic comparison",
         },
       });
+    expect(parseArgs(["comparison-close", "--comparison-id", "comparison-1"]))
+      .toEqual({
+        ok: true,
+        command: { kind: "comparison-close", comparisonId: "comparison-1" },
+      });
+    expect(parseArgs(["comparison-close", "--comparison-id", "one", "--comparison-id", "two"]))
+      .toEqual({ ok: false, error: "Duplicate argument: --comparison-id" });
+    expect(parseArgs(["comparison-close"]))
+      .toEqual({ ok: false, error: "comparison-close requires --comparison-id" });
     expect(parseArgs(["create", "--name", "Example"])).toEqual({ ok: false, error: "create requires --idempotency-key" });
     expect(parseArgs(["status", "--review-id", "one", "--review-id", "two"])).toEqual({ ok: false, error: "Duplicate argument: --review-id" });
     expect(parseArgs(["close", "--unknown", "x"])).toEqual({ ok: false, error: "Unknown argument: --unknown" });
@@ -98,6 +107,91 @@ describe("Blind Bench customer CLI", () => {
     );
     expect(rendered).not.toContain(sentinel);
     expect(rendered).not.toContain("secret-api-token");
+  });
+
+  test("closes a comparison with an exact request and safe projected output", async () => {
+    const sentinel = "PRIVATE-COMPARISON-CONTENT";
+    const h = harness([{ body: {
+      comparison_id: "comparison-1",
+      status: "closed",
+      case_count: 4,
+      judgment_count: 3,
+      share_token: "PRIVATE-SHARE-TOKEN",
+      candidate: sentinel,
+      reviewer: "PRIVATE-REVIEWER",
+      note: "PRIVATE-NOTE",
+    } }]);
+
+    expect(await runCli(
+      ["comparison-close", "--comparison-id", "comparison-1"],
+      h.env,
+      h.io,
+      h.fetcher,
+    )).toBe(0);
+    expect(h.requests).toHaveLength(1);
+    expect(h.requests[0]?.url).toBe(
+      "http://127.0.0.1:9000/api/v1/comparisons/close",
+    );
+    expect(h.requests[0]?.init).toMatchObject({
+      method: "POST",
+      headers: {
+        Authorization: "Bearer secret-api-token",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ comparison_id: "comparison-1" }),
+    });
+    expect(h.output).toEqual([
+      "Comparison comparison-1 is closed: cases=4 judgments=3.",
+    ]);
+    const rendered = [...h.output, ...h.errors].join("\n");
+    for (const privateValue of [
+      sentinel,
+      "PRIVATE-SHARE-TOKEN",
+      "PRIVATE-REVIEWER",
+      "PRIVATE-NOTE",
+      "secret-api-token",
+    ]) {
+      expect(rendered).not.toContain(privateValue);
+    }
+  });
+
+  test("comparison close failures redact provider bodies and unsafe responses", async () => {
+    const failed = harness([{
+      status: 409,
+      body: { error: "PRIVATE-LIFECYCLE-DETAIL secret-api-token" },
+    }]);
+    expect(await runCli(
+      ["comparison-close", "--comparison-id", "comparison-1"],
+      failed.env,
+      failed.io,
+      failed.fetcher,
+    )).toBe(1);
+    expect(failed.output).toEqual([]);
+    expect(failed.errors).toEqual([
+      "Blind Bench request failed (HTTP 409).",
+    ]);
+
+    const malformed = harness([{
+      body: {
+        comparison_id: "comparison-1",
+        status: "open",
+        case_count: 1,
+        judgment_count: 0,
+        error: "PRIVATE-PROVIDER-CONTENT",
+      },
+    }]);
+    expect(await runCli(
+      ["comparison-close", "--comparison-id", "comparison-1"],
+      malformed.env,
+      malformed.io,
+      malformed.fetcher,
+    )).toBe(1);
+    expect(malformed.output).toEqual([]);
+    expect(malformed.errors).toEqual([
+      "Blind Bench returned an invalid response.",
+    ]);
+    expect([...failed.errors, ...malformed.errors].join("\n"))
+      .not.toContain("PRIVATE");
   });
 
   test("comparison upload failures never print CSV, token, path, or provider content", async () => {

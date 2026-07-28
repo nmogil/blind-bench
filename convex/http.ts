@@ -11,7 +11,10 @@ import {
   createReviewHandler,
   getReviewHandler,
 } from "./reviewsHttp";
-import { createComparisonHandler } from "./comparisonsHttp";
+import {
+  closeComparisonHandler,
+  createComparisonHandler,
+} from "./comparisonsHttp";
 
 const http = httpRouter();
 
@@ -219,6 +222,7 @@ http.route({ path: "/ingest/v1/eval-runs", method: "POST", handler: fullSpanInge
 
 // --- Customer review automation (scoped project token auth; no browser CORS) ---
 http.route({ path: "/api/v1/comparisons", method: "POST", handler: createComparisonHandler });
+http.route({ path: "/api/v1/comparisons/close", method: "POST", handler: closeComparisonHandler });
 http.route({ path: "/api/v1/reviews", method: "POST", handler: createReviewHandler });
 http.route({ path: "/api/v1/reviews", method: "GET", handler: getReviewHandler });
 http.route({ path: "/api/v1/reviews/close", method: "POST", handler: closeReviewHandler });

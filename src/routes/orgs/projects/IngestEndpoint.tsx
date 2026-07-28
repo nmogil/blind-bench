@@ -280,6 +280,7 @@ function AutomationApiCard({ apiBaseUrl }: { apiBaseUrl: string }) {
         </div>
         <div className="grid gap-2 rounded-lg border p-3 font-mono text-xs text-foreground">
           <span>POST /api/v1/comparisons?name= — upload paired CSV and open</span>
+          <span>POST /api/v1/comparisons/close — close and preserve judgments</span>
           <span>POST /api/v1/reviews — create and open</span>
           <span>GET /api/v1/reviews?id=&lt;review_id&gt; — safe aggregate status</span>
           <span>POST /api/v1/reviews/close — close and preserve judgments</span>
@@ -290,7 +291,8 @@ function AutomationApiCard({ apiBaseUrl }: { apiBaseUrl: string }) {
           <code className="text-foreground">case-123</code> becomes trace ID{" "}
           <code className="text-foreground">native-case-123</code>. Review status
           never returns prompts, outputs, reviewer identities, comments, or model
-          provenance.
+          provenance. Comparison close receipts are likewise restricted to the
+          comparison ID, status, and case/judgment counts.
         </p>
       </CardContent>
     </Card>

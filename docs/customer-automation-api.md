@@ -27,7 +27,7 @@ Tokens are project-scoped and use an exact capability allowlist:
 | Scope | Allows |
 |---|---|
 | `traces:write` | Upload native `eval-record` v1, strict full-span eval runs, OTLP traces, or paired-comparison candidates |
-| `reviews:write` | Create/open and close verdict reviews; open paired comparisons when combined with `traces:write` |
+| `reviews:write` | Create/open and close verdict reviews; close paired comparisons; open paired comparisons when combined with `traces:write` |
 | `reviews:read` | Read management-safe review status |
 
 The default **Ingest only** preset grants only `traces:write`. Tokens issued before scoped tokens existed are also ingest-only. Revocation immediately disables every endpoint.
@@ -100,6 +100,28 @@ Required columns are `case_id`, `context`, `candidate_a`, and `candidate_b`. The
 ```
 
 The receipt contains no CSV content or candidate provenance. SHA-256 idempotency is scoped to the token-derived project and the exact CSV bytes. Replaying the same CSV returns the same open comparison and reviewer URL with `"imported_cases": 0` and `"deduped": true`; it does not duplicate raw files, traces, or matchups. The same bytes uploaded with a token for another project create an independent comparison in that project.
+
+## Close a paired comparison
+
+`POST /api/v1/comparisons/close` requires `reviews:write`; `traces:write` is not required. The project comes only from the token. Send exactly one JSON field:
+
+```bash
+curl -X POST "$BLINDBENCH_URL/api/v1/comparisons/close" \
+  -H "Authorization: Bearer $BLINDBENCH_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"comparison_id":"k57..."}'
+```
+
+```json
+{
+  "comparison_id": "k57...",
+  "status": "closed",
+  "case_count": 12,
+  "judgment_count": 8
+}
+```
+
+Closing an open comparison records its close time and prevents further judgments. Retrying an already closed comparison succeeds with the same safe receipt and does not replace the original close time. Draft or still-importing comparisons return HTTP `409`; malformed, nonexistent, and other-project IDs all return the same HTTP `404`. Closing never deletes or returns retained CSV, candidates, share tokens, provenance, reviewer identities, notes, or judgments.
 
 ## Create and open a review
 
@@ -185,6 +207,7 @@ npm run blindbench -- --help
 npm run blindbench -- upload ./eval-record.json
 npm run blindbench -- comparison-upload ./paired-comparison.csv \
   --name "Baseline vs candidate"
+npm run blindbench -- comparison-close --comparison-id 'k57...'
 npm run blindbench -- create \
   --name "Release candidate review" \
   --instructions "Judge correctness and completeness." \
@@ -195,7 +218,7 @@ npm run blindbench -- status --review-id 'k57...'
 npm run blindbench -- close --review-id 'k57...'
 ```
 
-The CLI never prints the API token, CSV content, raw artifact records, or provider error bodies. Tokens are read only from `BLINDBENCH_API_TOKEN`; CSV contents are read from disk and never enter argv. Upload output is counts-only; review output is restricted to IDs, status/counts, and the reviewer URL.
+The CLI never prints the API token, CSV content, raw artifact records, or provider error bodies. Tokens are read only from `BLINDBENCH_API_TOKEN`; CSV contents are read from disk and never enter argv. Upload output is counts-only; review and comparison-close output is restricted to IDs and safe status/counts (plus reviewer URLs only for create/open commands).
 
 ## Errors and limits
 
@@ -203,10 +226,10 @@ All endpoint errors are JSON: `{ "error": "..." }`.
 
 | HTTP status | Meaning |
 |---|---|
-| `400` | Invalid request fields, name, UTF-8, JSON, CSV, ID, or duplicate trace ID |
+| `400` | Invalid request fields, name, UTF-8, JSON, CSV, or duplicate trace ID |
 | `401` | Missing, invalid, or revoked token |
 | `403` | Token lacks the exact required scope |
-| `404` | Review or trace is absent from the token's project (including cross-project IDs) |
+| `404` | Review, comparison, or trace is absent from the token's project; malformed comparison IDs and cross-project IDs use this same response |
 | `409` | Trace is not ready, idempotency conflict, or invalid lifecycle transition |
 | `413` | JSON/CSV request body is too large or more than 50 trace IDs were supplied |
 | `415` | Comparison upload is missing `Content-Type: text/csv` |

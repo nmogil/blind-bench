@@ -8,6 +8,8 @@ import {
 } from "./comparisonCampaigns";
 import { json } from "./otlpIngest";
 
+const CLOSE_BODY_MAX_BYTES = 256 * 1024;
+
 function apiToken(req: Request): string | null {
   const authorization = req.headers.get("authorization");
   if (authorization?.toLowerCase().startsWith("bearer ")) {
@@ -19,6 +21,40 @@ function apiToken(req: Request): string | null {
 function comparisonName(req: Request): string | null {
   const name = new URL(req.url).searchParams.get("name")?.trim() ?? "";
   return name.length >= 1 && name.length <= 120 ? name : null;
+}
+
+async function comparisonIdFromCloseBody(req: Request): Promise<
+  | { readonly ok: true; readonly comparisonId: string }
+  | { readonly ok: false; readonly status: 400 | 413; readonly error: string }
+> {
+  const declaredLength = Number(req.headers.get("content-length"));
+  if (Number.isFinite(declaredLength) && declaredLength > CLOSE_BODY_MAX_BYTES) {
+    return { ok: false, status: 413, error: "Payload too large" };
+  }
+  const text = await req.text();
+  if (new TextEncoder().encode(text).byteLength > CLOSE_BODY_MAX_BYTES) {
+    return { ok: false, status: 413, error: "Payload too large" };
+  }
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(text);
+  } catch {
+    return { ok: false, status: 400, error: "Invalid JSON" };
+  }
+  if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {
+    return { ok: false, status: 400, error: "JSON body must be an object" };
+  }
+  const keys = Object.keys(decoded);
+  if (keys.length !== 1 || keys[0] !== "comparison_id") {
+    return { ok: false, status: 400, error: "Request must contain exactly comparison_id" };
+  }
+  return {
+    ok: true,
+    comparisonId: "comparison_id" in decoded
+      && typeof decoded.comparison_id === "string"
+      ? decoded.comparison_id.trim()
+      : "",
+  };
 }
 
 function acceptsCsv(req: Request): boolean {
@@ -115,4 +151,18 @@ export const createComparisonHandler = httpAction(async (ctx, req) => {
     }
     return json({ error: "Comparison could not be imported" }, 500);
   }
+});
+
+/** POST /api/v1/comparisons/close. */
+export const closeComparisonHandler = httpAction(async (ctx, req) => {
+  const token = apiToken(req);
+  if (!token) return json({ error: "Missing API token" }, 401);
+  const body = await comparisonIdFromCloseBody(req);
+  if (!body.ok) return json({ error: body.error }, body.status);
+  const result = await ctx.runMutation(
+    internal.comparisonCampaigns.closeCampaignForToken,
+    { token, comparisonId: body.comparisonId },
+  );
+  if (!result.ok) return json({ error: result.error }, result.status);
+  return json(result.summary, 200);
 });
