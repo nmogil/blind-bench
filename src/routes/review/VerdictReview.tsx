@@ -83,21 +83,30 @@ function JoinedReview({ shareToken, reviewerName }: { readonly shareToken: strin
   return <ReviewDeck token={token} />;
 }
 
-function ReviewDeck({ token }: { readonly token: string }) {
+/** Authenticated project-member entry that keeps the owner shell out of memory. */
+export function VerdictSelfReview() {
+  const { sessionToken = "" } = useParams<{ sessionToken: string }>();
+  return <ReviewDeck token={sessionToken} restrictedSurface />;
+}
+
+function ReviewDeck({ token, restrictedSurface = false }: { readonly token: string; readonly restrictedSurface?: boolean }) {
   const review = useQuery(api.verdictReviewCampaigns.getReview, { sessionToken: token });
   useEffect(() => {
     if (review?.projectName) document.title = `Evaluation — ${review.projectName}`;
   }, [review?.projectName]);
-  if (review === undefined) return <ReviewShell><p className="text-sm text-muted-foreground">Loading next run…</p></ReviewShell>;
+  const showProjectMemberDisclosure = review === undefined
+    ? restrictedSurface
+    : review.reviewerContext !== "external";
+  if (review === undefined) return <ReviewShell restrictedSurface={showProjectMemberDisclosure}><p className="text-sm text-muted-foreground">Loading next run…</p></ReviewShell>;
   if (review.status === "closed") {
-    return <ReviewShell><Completion icon={Lock} title="Review closed" detail="The workspace owner closed this review. Your saved judgments are preserved." /></ReviewShell>;
+    return <ReviewShell restrictedSurface={showProjectMemberDisclosure}><Completion icon={Lock} title="Review closed" detail="The workspace owner closed this review. Your saved judgments are preserved." /></ReviewShell>;
   }
   if (review.complete) {
-    return <ReviewShell><Completion icon={Check} title="Review complete" detail={`You reviewed ${review.progress.judged} of ${review.progress.total} runs. Your judgments are saved.`} /></ReviewShell>;
+    return <ReviewShell restrictedSurface={showProjectMemberDisclosure}><Completion icon={Check} title="Review complete" detail={`You reviewed ${review.progress.judged} of ${review.progress.total} runs. Your judgments are saved.`} /></ReviewShell>;
   }
 
   return (
-    <ReviewShell wide>
+    <ReviewShell wide restrictedSurface={showProjectMemberDisclosure}>
       <header className="mx-auto mb-2 max-w-3xl">
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -119,6 +128,6 @@ function Completion({ icon: Icon, title, detail }: { readonly icon: typeof Check
   return <div className="mx-auto max-w-md text-center"><div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary"><Icon className="h-6 w-6" /></div><h1 className="mt-4 text-2xl font-semibold">{title}</h1><p className="mt-2 text-sm text-muted-foreground">{detail}</p></div>;
 }
 
-function ReviewShell({ children, wide = false }: { readonly children: React.ReactNode; readonly wide?: boolean }) {
-  return <main className="min-h-screen bg-muted/20 p-4 sm:p-8"><div className={`mx-auto ${wide ? "max-w-5xl" : "max-w-xl"}`}><div className="mb-8 flex items-center gap-2 text-sm font-semibold"><EyeOff className="h-4 w-4 text-primary" /> Blind Bench</div>{children}</div></main>;
+function ReviewShell({ children, wide = false, restrictedSurface = false }: { readonly children: React.ReactNode; readonly wide?: boolean; readonly restrictedSurface?: boolean }) {
+  return <main className="min-h-screen bg-muted/20 p-4 sm:p-8"><div className={`mx-auto ${wide ? "max-w-5xl" : "max-w-xl"}`}><div className="mb-8 flex items-center gap-2 text-sm font-semibold"><EyeOff className="h-4 w-4 text-primary" /> Blind Bench</div>{restrictedSurface && <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/20 bg-primary/5 px-4 py-3 text-sm"><p><strong>Project-member review.</strong> Provenance is hidden here, but your judgment is not independent.</p><Button type="button" size="sm" variant="outline" onClick={() => { if (window.history.length > 1) window.history.back(); else window.location.assign("/"); }}>Return to results</Button></div>}{children}</div></main>;
 }

@@ -326,7 +326,10 @@ export const resolveBody = internalQuery({
   handler: async (ctx, args): Promise<{ storageId: Id<"_storage"> | null }> => {
     let trace: Doc<"agentTraces">;
     if (args.matchupSide !== undefined) {
-      const { matchup } = await matchupSession(ctx, args.token);
+      const { session, matchup } = await matchupSession(ctx, args.token);
+      if (session.kind === "campaign") {
+        throw new Error("Campaign step bodies must use the campaign review flow.");
+      }
       const traceId = args.matchupSide === "left" ? matchup.leftTraceId : matchup.rightTraceId;
       const row = await ctx.db.get(traceId);
       if (!row) return { storageId: null };
@@ -599,7 +602,10 @@ export const getMatchup = query({
 export const listMatchupSteps = query({
   args: { token: v.string(), side: SIDE, paginationOpts: paginationOptsValidator },
   handler: async (ctx, args) => {
-    const { matchup } = await matchupSession(ctx, args.token);
+    const { session, matchup } = await matchupSession(ctx, args.token);
+    if (session.kind === "campaign") {
+      throw new Error("Campaign steps must use the campaign review flow.");
+    }
     const traceId = args.side === "left" ? matchup.leftTraceId : matchup.rightTraceId;
     const result = await ctx.db
       .query("agentTraceSteps")
@@ -631,7 +637,10 @@ export const listMatchupSteps = query({
 export const listMatchupComments = query({
   args: { token: v.string(), side: SIDE },
   handler: async (ctx, args) => {
-    const { matchup, userId } = await matchupSession(ctx, args.token);
+    const { session, matchup, userId } = await matchupSession(ctx, args.token);
+    if (session.kind === "campaign") {
+      throw new Error("Campaign comments must use the campaign review flow.");
+    }
     const traceId = args.side === "left" ? matchup.leftTraceId : matchup.rightTraceId;
     const rows = await ctx.db
       .query("agentTraceComments")
@@ -660,7 +669,10 @@ export const addMatchupComment = mutation({
     tags: v.optional(v.array(TAG)),
   },
   handler: async (ctx, args): Promise<Id<"agentTraceComments">> => {
-    const { matchup, userId } = await matchupSession(ctx, args.token);
+    const { session, matchup, userId } = await matchupSession(ctx, args.token);
+    if (session.kind === "campaign") {
+      throw new Error("Campaign comments must use the campaign review flow.");
+    }
     const traceId = args.side === "left" ? matchup.leftTraceId : matchup.rightTraceId;
     const trace = await ctx.db.get(traceId);
     if (!trace) throw new Error("Review trajectory is no longer available.");
@@ -688,7 +700,10 @@ export const addMatchupComment = mutation({
 export const deleteMatchupComment = mutation({
   args: { token: v.string(), side: SIDE, commentId: v.id("agentTraceComments") },
   handler: async (ctx, args) => {
-    const { matchup, userId } = await matchupSession(ctx, args.token);
+    const { session, matchup, userId } = await matchupSession(ctx, args.token);
+    if (session.kind === "campaign") {
+      throw new Error("Campaign comments must use the campaign review flow.");
+    }
     const traceId = args.side === "left" ? matchup.leftTraceId : matchup.rightTraceId;
     const comment = await ctx.db.get(args.commentId);
     if (!comment || comment.userId !== userId || comment.agentTraceId !== traceId) {

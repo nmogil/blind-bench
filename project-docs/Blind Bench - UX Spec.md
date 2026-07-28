@@ -30,6 +30,8 @@ The owner journey is **Run → Review → Judgment → Result** and the primary 
 3. **Judgment:** an opaque link lets a reviewer judge blind content without source/model/harness provenance. Run context, outcome, and steps appear before verdict controls.
 4. **Results:** collecting and closed reviews share one owner surface. It reports coverage, verdict/preference distribution, disagreement, and comments. Provenance and evidence/regression/training reuse appear only to authorized owners/editors; unavailable reuse actions state their prerequisites.
 
+**Native self-review.** An open Score runs or Compare attempts result shows **Review now** to every owner/editor, changing to **Continue review** for an incomplete session and **Review complete** when finished. Starting it hard-navigates to a dedicated opaque-session route outside the owner shell. A persistent notice says: **“Project-member review. Provenance is hidden here, but your judgment is not independent.”** The route exposes no source mapping, model, harness, metric, project ID, trace ID, or hidden left/right assignment. Results count these judgments and label reviewers/comments as **creator** or **project member**; external share-link reviewers remain unlabeled. A sole self-review does not manufacture an agreement score, and reuse gates do not change.
+
 Imports, live sources, and Gateway setup are secondary support surfaces. Versions, variables, test cases, prompt execution, and history live under **Tools / Prompt playground**. The standalone Export destination redirects to Results. This section supersedes older prompt-first sitemap and cycle/phase terminology below.
 
 ## Table of contents

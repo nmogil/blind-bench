@@ -60,6 +60,7 @@ const joinVerdictReview = async (args: { readonly displayName: string }) => {
   }
   return { sessionToken: "opaque-verdict-session" };
 };
+const startSelfReview = async () => ({ sessionToken: "opaque-self-review-session" });
 const promoteAcceptedRuns = async () => ({ added: 1, alreadyPresent: 0, excluded: 0 });
 const approveTraining = async (args: { readonly campaignId: string }) => {
   if (args.campaignId === "training-excluded") {
@@ -102,6 +103,7 @@ export function useMutation(mutation?: unknown) {
     if (name === "verdictReviewCampaigns:create") return createVerdictReview;
     if (name === "verdictReviewCampaigns:joinCampaign") return joinVerdictReview;
     if (name === "comparisonCampaigns:joinCampaign") return joinBlindCampaign;
+    if (name === "comparisonCampaigns:startSelfReview" || name === "verdictReviewCampaigns:startSelfReview") return startSelfReview;
     if (name === "verdictReviewCampaigns:promoteAcceptedRuns") return promoteAcceptedRuns;
   } catch {
     // Keep unrelated component-test mutations as stable no-ops.
@@ -210,6 +212,8 @@ export const FIXTURE_OWNER_VERDICT_REVIEW = {
     disagreementRuns: 0,
   },
   reviewerNames: ["Synthetic reviewer"],
+  reviewers: [{ displayName: "Synthetic reviewer", context: "external", judgments: 1 }],
+  myReview: null,
   regressionCount: 0,
   runs: [{ traceId: "trace-owner-1", product: "support", harness: "pi", model: "claude-sonnet", judgments: 1 }],
   comments: [],
@@ -217,6 +221,7 @@ export const FIXTURE_OWNER_VERDICT_REVIEW = {
 
 export const FIXTURE_REVIEW_DECK = {
   status: "open",
+  reviewerContext: "external",
   complete: false,
   projectName: "Synthetic support quality",
   instructions: "Check whether the run resolved the request.",
@@ -227,6 +232,7 @@ export const FIXTURE_COMPARISON_REVIEW_DECK = {
   title: "Blind comparison",
   projectName: "Synthetic support quality",
   status: "open",
+  reviewerContext: "external",
   progress: { judged: 0, visible: 1, total: 1 },
   batchComplete: false,
   allComplete: false,
@@ -234,8 +240,6 @@ export const FIXTURE_COMPARISON_REVIEW_DECK = {
     position: 0,
     firstLabel: "A",
     secondLabel: "B",
-    firstSide: "left",
-    secondSide: "right",
     comparable: true,
     divergenceStepIndex: 1,
     candidateStep: { stepIndex: 1, kind: "message" },
@@ -276,7 +280,7 @@ export function useConvexAuth() {
   return { isAuthenticated: true, isLoading: false };
 }
 
-export function useQuery(query: unknown) {
+export function useQuery(query: unknown, args?: { readonly sessionToken?: string }) {
   try {
     switch (getFunctionName(query as never)) {
       case "users:viewer":
@@ -290,14 +294,20 @@ export function useQuery(query: unknown) {
       case "verdictReviewCampaigns:getOwnerCampaign":
         return FIXTURE_OWNER_VERDICT_REVIEW;
       case "verdictReviewCampaigns:getReview":
-        return FIXTURE_REVIEW_DECK;
+        return {
+          ...FIXTURE_REVIEW_DECK,
+          reviewerContext: args?.sessionToken === "opaque-self-review-session" ? "creator" : "external",
+        };
       case "trainingApprovals:getForVerdictCampaign":
       case "trainingApprovals:getForComparisonCampaign":
         return { canApprove: true, approval: null };
       case "comparisonCampaigns:listCampaigns":
         return FIXTURE_COMPARISON_REVIEWS;
       case "comparisonCampaigns:getReview":
-        return FIXTURE_COMPARISON_REVIEW_DECK;
+        return {
+          ...FIXTURE_COMPARISON_REVIEW_DECK,
+          reviewerContext: args?.sessionToken === "opaque-self-review-session" ? "creator" : "external",
+        };
       case "exports:listExports":
         return [
           { _id: "export-revoked", source: "trajectory", format: "sft", rowCount: 1, excludedCount: 0, manifest: null, createdAt: 2, expired: false, availability: "revoked" },

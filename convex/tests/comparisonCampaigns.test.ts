@@ -125,7 +125,7 @@ describe("blind comparison campaigns", () => {
     })).rejects.toThrow(/1 invalid row.*fix every row/i);
   });
 
-  test("redeems a share link for a user-bound opaque guest session", async () => {
+  test("starts a creator review while the public link remains external-only", async () => {
     const { asOwner, asGuest, ids, t } = await seed();
     const imported = await asOwner.action(api.comparisonCampaigns.importPairedCsv, {
       projectId: ids.projectId,
@@ -145,6 +145,34 @@ describe("blind comparison campaigns", () => {
     })).rejects.toThrow(
       "You're an editor on this project. You cannot participate in blind evaluation here.",
     );
+    const ownerSession = await asOwner.mutation(
+      api.comparisonCampaigns.startSelfReview,
+      { campaignId: imported.campaignId },
+    );
+    expect(ownerSession.sessionToken).toMatch(/^[a-f0-9]{32}$/);
+    expect(await asOwner.mutation(api.comparisonCampaigns.startSelfReview, {
+      campaignId: imported.campaignId,
+    })).toEqual(ownerSession);
+    const ownerReview = await asOwner.query(api.comparisonCampaigns.getReview, {
+      sessionToken: ownerSession.sessionToken,
+    });
+    expect(ownerReview.reviewerContext).toBe("creator");
+    if (!ownerReview.current) throw new Error("Missing creator comparison");
+    await asOwner.mutation(api.comparisonCampaigns.submitChoice, {
+      sessionToken: ownerSession.sessionToken,
+      position: ownerReview.current.position,
+      choice: "first",
+    });
+    const selfResults = await asOwner.query(api.comparisonCampaigns.getOwnerCampaign, {
+      campaignId: imported.campaignId,
+    });
+    expect(selfResults.reviewers).toMatchObject([{
+      displayName: "Owner",
+      context: "creator",
+      judgments: 1,
+    }]);
+    expect(selfResults.results.agreementRate).toBeNull();
+
     await expect(asGuest.mutation(api.comparisonCampaigns.joinCampaign, {
       shareToken: ownerView.shareToken,
       displayName: "   ",
@@ -181,6 +209,9 @@ describe("blind comparison campaigns", () => {
     expect(serialized).not.toContain("gpt-4o");
     expect(serialized).not.toContain("luna");
     expect(serialized).not.toContain(ids.projectId);
+    expect(serialized).not.toContain("firstSide");
+    expect(serialized).not.toContain("secondSide");
+    expect(review.reviewerContext).toBe("external");
 
     const content = await asGuest.action(api.comparisonCampaigns.getCurrentContent, {
       sessionToken: joined.sessionToken,
@@ -191,24 +222,37 @@ describe("blind comparison campaigns", () => {
     expect(content.secondCandidate.length).toBeGreaterThan(0);
     expect(JSON.stringify(content)).not.toContain("gpt-4o");
 
-    const side = review.current?.firstSide;
-    if (!side) throw new Error("Missing blind matchup side");
-    await asGuest.mutation(api.agentTraceReviewSessions.addMatchupComment, {
+    if (!review.current) throw new Error("Missing blind matchup");
+    await expect(asGuest.query(api.agentTraceReviewSessions.listMatchupSteps, {
       token: joined.sessionToken,
-      side,
+      side: "left",
+      paginationOpts: { numItems: 10, cursor: null },
+    })).rejects.toThrow(/campaign review flow/i);
+    await expect(asGuest.action(api.agentTraceReviewSessions.getStepBody, {
+      token: joined.sessionToken,
+      matchupSide: "left",
+      stepIndex: 1,
+    })).rejects.toThrow(/campaign review flow/i);
+    await expect(asGuest.mutation(api.agentTraceReviewSessions.addMatchupComment, {
+      token: joined.sessionToken,
+      side: "left",
+      target: { kind: "tool_call", stepIndex: 1 },
+      comment: "Attempted source-side comment.",
+      label: "issue",
+    })).rejects.toThrow(/campaign review flow/i);
+    await asGuest.mutation(api.comparisonCampaigns.addCurrentComment, {
+      sessionToken: joined.sessionToken,
+      position: review.current.position,
+      attempt: "first",
       target: { kind: "tool_call", stepIndex: 1 },
       comment: "This call used the wrong arguments.",
       label: "issue",
       tags: ["accuracy"],
     });
-    const comments = await asGuest.query(api.agentTraceReviewSessions.listMatchupComments, {
-      token: joined.sessionToken,
-      side,
-    });
+    const comments = await t.run(async (ctx) => ctx.db.query("agentTraceComments").collect());
     expect(comments).toMatchObject([{
       target: { kind: "tool_call", stepIndex: 1 },
       comment: "This call used the wrong arguments.",
-      mine: true,
     }]);
 
     const collaborators = await t.run(async (ctx) =>

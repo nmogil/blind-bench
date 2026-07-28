@@ -45,6 +45,7 @@ async function seed() {
   const t = convexTest(schema);
   const ids = await t.run(async (ctx) => {
     const owner = await ctx.db.insert("users", { name: "Owner", email: "owner@test.com" });
+    const editor = await ctx.db.insert("users", { name: "Editor", email: "editor@test.com" });
     const guest1 = await ctx.db.insert("users", { name: "Guest 1", isAnonymous: true });
     const guest2 = await ctx.db.insert("users", { name: "Guest 2", isAnonymous: true });
     const orgId = await ctx.db.insert("organizations", {
@@ -69,7 +70,14 @@ async function seed() {
       invitedById: owner,
       invitedAt: Date.now(),
     });
-    return { owner, guest1, guest2, projectId };
+    await ctx.db.insert("projectCollaborators", {
+      projectId,
+      userId: editor,
+      role: "editor",
+      invitedById: owner,
+      invitedAt: Date.now(),
+    });
+    return { owner, editor, guest1, guest2, projectId };
   });
   const identity = (userId: Id<"users">) => t.withIdentity({
     subject: `${userId}|session`,
@@ -79,6 +87,7 @@ async function seed() {
     t,
     ids,
     asOwner: identity(ids.owner),
+    asEditor: identity(ids.editor),
     asGuest1: identity(ids.guest1),
     asGuest2: identity(ids.guest2),
   };
@@ -246,8 +255,8 @@ describe("verdict review campaigns", () => {
     );
   });
 
-  test("rejects owner self-review, closes submissions, and resumes a guest idempotently", async () => {
-    const { ids, asOwner, asGuest1 } = await seed();
+  test("starts a creator review while the public link remains external-only", async () => {
+    const { ids, asOwner, asEditor, asGuest1, t } = await seed();
     const traceId = await persist(asOwner, ids.projectId, run("case-1", "Answer"));
     const campaignId = await asOwner.mutation(api.verdictReviewCampaigns.create, {
       projectId: ids.projectId,
@@ -265,6 +274,57 @@ describe("verdict review campaigns", () => {
     })).rejects.toThrow(
       "You're an editor on this project. You cannot participate in blind evaluation here.",
     );
+
+    const selfReview = await asOwner.mutation(
+      api.verdictReviewCampaigns.startSelfReview,
+      { campaignId },
+    );
+    expect(selfReview.sessionToken).toMatch(/^[a-f0-9]{32}$/);
+    expect(await asOwner.mutation(api.verdictReviewCampaigns.startSelfReview, {
+      campaignId,
+    })).toEqual(selfReview);
+    expect(await asOwner.query(api.verdictReviewCampaigns.getReview, {
+      sessionToken: selfReview.sessionToken,
+    })).toMatchObject({ reviewerContext: "creator" });
+
+    const storedSession = await t.run(async (ctx) =>
+      ctx.db
+        .query("agentTraceReviewSessions")
+        .withIndex("by_token", (q) => q.eq("token", selfReview.sessionToken))
+        .unique(),
+    );
+    expect(storedSession).toMatchObject({
+      reviewerUserId: ids.owner,
+      reviewerDisplayName: "Owner",
+      reviewerContext: "creator",
+    });
+
+    const editorReview = await asEditor.mutation(
+      api.verdictReviewCampaigns.startSelfReview,
+      { campaignId },
+    );
+    expect(await asEditor.query(api.verdictReviewCampaigns.getReview, {
+      sessionToken: editorReview.sessionToken,
+    })).toMatchObject({ reviewerContext: "project_member" });
+    await asOwner.mutation(api.agentTraceReviewSessions.setVerdict, {
+      token: selfReview.sessionToken,
+      rating: "best",
+    });
+    await asEditor.mutation(api.agentTraceReviewSessions.setVerdict, {
+      token: editorReview.sessionToken,
+      rating: "acceptable",
+    });
+    const selfResults = await asOwner.query(api.verdictReviewCampaigns.getOwnerCampaign, {
+      campaignId,
+    });
+    expect(selfResults.reviewers).toEqual(expect.arrayContaining([
+      { displayName: "Owner", context: "creator", judgments: 1 },
+      { displayName: "Editor", context: "project_member", judgments: 1 },
+    ]));
+    expect(selfResults.myReview).toEqual({ complete: true, judgments: 1 });
+    await expect(asGuest1.mutation(api.verdictReviewCampaigns.startSelfReview, {
+      campaignId,
+    })).rejects.toThrow(/permission denied/i);
 
     const joined = await asGuest1.mutation(api.verdictReviewCampaigns.joinCampaign, {
       shareToken: ownerView.shareToken,

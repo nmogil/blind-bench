@@ -83,12 +83,18 @@ function JoinedReview({ shareToken, reviewerName }: { shareToken: string; review
   return <ReviewDeck token={token} />;
 }
 
-function ReviewDeck({ token }: { token: SessionToken }) {
+/** Authenticated project-member entry that keeps the owner shell out of memory. */
+export function ComparisonSelfReview() {
+  const { sessionToken = "" } = useParams<{ sessionToken: string }>();
+  return <ReviewDeck token={sessionToken} restrictedSurface />;
+}
+
+function ReviewDeck({ token, restrictedSurface = false }: { token: SessionToken; restrictedSurface?: boolean }) {
   const review = useQuery(api.comparisonCampaigns.getReview, { sessionToken: token });
   const getContent = useAction(api.comparisonCampaigns.getCurrentContent);
   const submit = useMutation(api.comparisonCampaigns.submitChoice);
   const addFive = useMutation(api.comparisonCampaigns.extendBatch);
-  const addComment = useMutation(api.agentTraceReviewSessions.addMatchupComment);
+  const addComment = useMutation(api.comparisonCampaigns.addCurrentComment);
   const reduceMotion = useReducedMotion();
   const [content, setContent] = useState<{ context: string; firstCandidate: string; secondCandidate: string } | null>(null);
   const [note, setNote] = useState("");
@@ -101,6 +107,9 @@ function ReviewDeck({ token }: { token: SessionToken }) {
 
   const position = review?.current?.position;
   const reviewStatus = review?.status;
+  const showProjectMemberDisclosure = review === undefined
+    ? restrictedSurface
+    : review.reviewerContext !== "external";
   useEffect(() => {
     if (position === undefined || reviewStatus !== "open") { setContent(null); return; }
     let cancelled = false;
@@ -130,28 +139,30 @@ function ReviewDeck({ token }: { token: SessionToken }) {
     return () => window.removeEventListener("keydown", keydown);
   });
 
-  if (review === undefined) return <ReviewShell><p className="text-sm text-muted-foreground">Loading comparison…</p></ReviewShell>;
-  if (review.status === "closed") return <ReviewShell><div className="mx-auto max-w-md text-center"><LockNotice /></div></ReviewShell>;
-  if (review.batchComplete) return <ReviewShell>
+  if (review === undefined) return <ReviewShell restrictedSurface={showProjectMemberDisclosure}><p className="text-sm text-muted-foreground">Loading comparison…</p></ReviewShell>;
+  if (review.status === "closed") return <ReviewShell restrictedSurface={showProjectMemberDisclosure}><div className="mx-auto max-w-md text-center"><LockNotice /></div></ReviewShell>;
+  if (review.batchComplete) return <ReviewShell restrictedSurface={showProjectMemberDisclosure}>
     <div className="mx-auto max-w-md text-center"><div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary"><Check className="h-6 w-6" /></div><h1 className="mt-4 text-2xl font-semibold">Batch complete</h1><p className="mt-2 text-sm text-muted-foreground">You reviewed {review.progress.judged} of {review.progress.total} cases in this campaign.</p>{!review.allComplete && <Button className="mt-6" onClick={() => void addFive({ sessionToken: token })}>Review 5 more</Button>}</div>
   </ReviewShell>;
 
   const current = review.current;
-  if (!current || !content) return <ReviewShell><p className="text-sm text-muted-foreground">Loading next pair…</p></ReviewShell>;
-  const commentTarget = (side: typeof current.firstSide) => ({
-    side,
+  if (!current || !content) return <ReviewShell restrictedSurface={showProjectMemberDisclosure}><p className="text-sm text-muted-foreground">Loading next pair…</p></ReviewShell>;
+  const commentTarget = (attempt: "first" | "second") => ({
+    sessionToken: token,
+    position: current.position,
+    attempt,
     target: current.candidateStep.kind === "tool_call"
       ? { kind: "tool_call" as const, stepIndex: current.candidateStep.stepIndex }
       : { kind: "step" as const, stepIndex: current.candidateStep.stepIndex },
   });
 
-  return <ReviewShell wide>
+  return <ReviewShell wide restrictedSurface={showProjectMemberDisclosure}>
     <header className="mb-4 flex items-center justify-between gap-4"><div><p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">{review.title}</p><h1 className="text-lg font-semibold">Which attempt is better?</h1></div><div className="text-right text-xs text-muted-foreground"><div>{review.progress.judged + 1} / {review.progress.visible}</div><div className="mt-1 h-1.5 w-24 overflow-hidden rounded-full bg-muted"><div className="h-full bg-primary" style={{ width: `${(review.progress.judged / review.progress.visible) * 100}%` }} /></div></div></header>
     {content.context && <section className="mb-4 max-h-48 overflow-auto rounded-xl border bg-muted/30 p-4"><p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Shared context</p><pre className="whitespace-pre-wrap font-sans text-sm leading-6">{content.context}</pre></section>}
     <AnimatePresence mode="wait">
       <motion.div key={current.position} drag="x" dragConstraints={{ left: 0, right: 0 }} dragElastic={0.18} onDragEnd={(_, info: PanInfo) => { const choice = comparisonChoiceForSwipe(info.offset.x); if (choice) void choose(choice); }} initial={reduceMotion ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={reduceMotion ? undefined : { opacity: 0, scale: 0.98 }} className="grid touch-pan-y gap-3 md:grid-cols-2">
-        <CandidateCard label="Attempt 1" content={content.firstCandidate} shortcut="←" disabled={busy} onChoose={() => void choose("first")} onComment={(comment) => addComment({ token, ...commentTarget(current.firstSide), comment, label: "thought" })} />
-        <CandidateCard label="Attempt 2" content={content.secondCandidate} shortcut="→" disabled={busy} onChoose={() => void choose("second")} onComment={(comment) => addComment({ token, ...commentTarget(current.secondSide), comment, label: "thought" })} />
+        <CandidateCard label="Attempt 1" content={content.firstCandidate} shortcut="←" disabled={busy} onChoose={() => void choose("first")} onComment={(comment) => addComment({ ...commentTarget("first"), comment, label: "thought" })} />
+        <CandidateCard label="Attempt 2" content={content.secondCandidate} shortcut="→" disabled={busy} onChoose={() => void choose("second")} onComment={(comment) => addComment({ ...commentTarget("second"), comment, label: "thought" })} />
       </motion.div>
     </AnimatePresence>
     <div className="mt-4 grid grid-cols-3 gap-2"><Button variant="outline" onClick={() => void choose("same")} disabled={busy}>Same <kbd className="ml-2 text-[10px]">=</kbd></Button><Button variant="outline" onClick={() => void choose("neither")} disabled={busy}>Neither <kbd className="ml-2 text-[10px]">N</kbd></Button><Button variant="outline" onClick={() => void choose("cannot_judge")} disabled={busy}>Cannot judge <kbd className="ml-2 text-[10px]">S</kbd></Button></div>
@@ -177,6 +188,6 @@ function LockNotice() {
   return <><div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-muted text-muted-foreground"><Check className="h-6 w-6" /></div><h1 className="mt-4 text-2xl font-semibold">Review closed</h1><p className="mt-2 text-sm text-muted-foreground">The workspace owner has closed this comparison. Your saved judgments are preserved.</p></>;
 }
 
-function ReviewShell({ children, wide = false }: { children: React.ReactNode; wide?: boolean }) {
-  return <main className="min-h-screen bg-muted/20 p-4 sm:p-8"><div className={`mx-auto ${wide ? "max-w-6xl" : "max-w-xl"}`}><div className="mb-8 flex items-center gap-2 text-sm font-semibold"><EyeOff className="h-4 w-4 text-primary" /> Blind Bench</div>{children}</div></main>;
+function ReviewShell({ children, wide = false, restrictedSurface = false }: { children: React.ReactNode; wide?: boolean; restrictedSurface?: boolean }) {
+  return <main className="min-h-screen bg-muted/20 p-4 sm:p-8"><div className={`mx-auto ${wide ? "max-w-6xl" : "max-w-xl"}`}><div className="mb-8 flex items-center gap-2 text-sm font-semibold"><EyeOff className="h-4 w-4 text-primary" /> Blind Bench</div>{restrictedSurface && <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/20 bg-primary/5 px-4 py-3 text-sm"><p><strong>Project-member review.</strong> Provenance is hidden here, but your judgment is not independent.</p><Button type="button" size="sm" variant="outline" onClick={() => { if (window.history.length > 1) window.history.back(); else window.location.assign("/"); }}>Return to results</Button></div>}{children}</div></main>;
 }

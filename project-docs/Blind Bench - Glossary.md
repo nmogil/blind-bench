@@ -190,6 +190,7 @@ User-facing label for a [[#Collaborator]] with `role === "evaluator"`, or for an
 
 - **Reviewer (open)** — `blindMode === false`. Sees the prompt, model, and peer comments. Primary persona: non-technical stakeholder (PM, legal, domain expert). Lands on `/review/:projectId`. Can leave [[#Prompt feedback]] and [[#Output feedback]] but cannot edit, run, or trigger optimization.
 - **Reviewer (blind)** — `blindMode === true` or absent. Today's `Evaluator (role)` behavior. Sees only A/B/C-labeled outputs in a session. Lands on `/eval`.
+- **Project-member reviewer** — an owner/editor adding a native blind judgment to an open Score runs or Compare attempts review. Uses an opaque restricted route outside the owner shell. Provenance is hidden to reduce bias, but the result labels the judgment as `creator` or `project_member`; it is not presented as independent. Public-link participants are snapshotted as `external`.
 
 The `evaluator` literal is retained in code (`projectCollaborators.role`, `cyclePreferences.source`) until a later rename milestone — see [[#Blind Mode]] for the code-literal note.
 

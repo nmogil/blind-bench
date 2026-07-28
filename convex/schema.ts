@@ -1094,6 +1094,15 @@ const schema = defineSchema({
     campaignId: v.optional(v.id("comparisonCampaigns")),
     verdictCampaignId: v.optional(v.id("verdictReviewCampaigns")),
     reviewerDisplayName: v.optional(v.string()),
+    // Snapshot how this reviewer entered the campaign. Project insiders use a
+    // dedicated restricted surface; public-link reviewers remain external.
+    reviewerContext: v.optional(
+      v.union(
+        v.literal("creator"),
+        v.literal("project_member"),
+        v.literal("external"),
+      ),
+    ),
     campaignOrder: v.optional(
       v.array(
         v.object({
