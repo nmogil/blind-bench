@@ -33,6 +33,7 @@ export function ComparisonCampaignDetail() {
   const revokeTraining = useMutation(api.trainingApprovals.revoke);
   const openCampaign = useMutation(api.comparisonCampaigns.openCampaign);
   const closeCampaign = useMutation(api.comparisonCampaigns.closeCampaign);
+  const startSelfReview = useMutation(api.comparisonCampaigns.startSelfReview);
   const generateExport = useAction(api.exports.generateExport);
   const downloadExport = useAction(api.exports.downloadExport);
   const [busy, setBusy] = useState(false);
@@ -54,6 +55,18 @@ export function ComparisonCampaignDetail() {
     } catch (cause: unknown) {
       setError(friendlyError(cause, "Could not open this comparison."));
     } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reviewNow() {
+    setBusy(true);
+    setError("");
+    try {
+      const { sessionToken } = await startSelfReview({ campaignId: id });
+      window.location.assign(`/review/self/campaign/${sessionToken}`);
+    } catch (cause: unknown) {
+      setError(friendlyError(cause, "Could not open your review."));
       setBusy(false);
     }
   }
@@ -158,6 +171,7 @@ export function ComparisonCampaignDetail() {
         </div>
         <div className="flex gap-2">
           {currentCampaign.status === "draft" && <Button onClick={open} disabled={busy}>Open for review</Button>}
+          {currentCampaign.status === "open" && <Button onClick={() => void reviewNow()} disabled={busy || currentCampaign.myReview?.complete}>{currentCampaign.myReview?.complete ? "Review complete" : currentCampaign.myReview ? "Continue review" : "Review now"}</Button>}
           {currentCampaign.status === "open" && <Button variant="outline" onClick={close} disabled={busy}><Lock className="h-4 w-4" /> Close</Button>}
         </div>
       </div>
@@ -169,6 +183,7 @@ export function ComparisonCampaignDetail() {
           <CardContent>
             <div className="flex items-center gap-2 rounded-lg border bg-muted/30 p-3"><EyeOff className="h-4 w-4 shrink-0 text-primary" /><code className="min-w-0 flex-1 truncate text-xs">{reviewUrl}</code><CopyButton text={reviewUrl} label="Copy review link" /></div>
             <p className="mt-2 text-xs text-muted-foreground">{currentCampaign.status === "draft" ? "Open the review before sharing this link." : "Reviewers enter a display name and receive five randomized comparisons at a time."}</p>
+            {currentCampaign.reviewers.length > 0 && <p className="mt-2 text-xs text-muted-foreground">Reviewers: {currentCampaign.reviewers.map((reviewer) => `${reviewer.displayName}${reviewer.context === "external" ? "" : ` (${reviewer.context === "creator" ? "creator" : "project member"})`}`).join(", ")}</p>}
           </CardContent>
         </Card>
         <Metric title="Coverage" value={`${currentCampaign.results.reviewedCases}/${currentCampaign.caseCount}`} detail={`${currentCampaign.results.judgments} judgments`} />
@@ -209,7 +224,7 @@ export function ComparisonCampaignDetail() {
         <Card className="mt-4">
           <CardHeader><CardTitle className="text-base">Reviewer comments</CardTitle></CardHeader>
           <CardContent className="space-y-3">
-            {currentCampaign.feedback.map((item, index) => <div key={`${item.caseKey}-${item.reviewerName}-${index}`} className="rounded-lg border p-3"><div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground"><span>{item.caseKey} · {item.reviewerName}</span><span>{item.outcome}</span></div><p className="mt-2 whitespace-pre-wrap text-sm">{item.note}</p></div>)}
+            {currentCampaign.feedback.map((item, index) => <div key={`${item.caseKey}-${item.reviewerName}-${index}`} className="rounded-lg border p-3"><div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground"><span>{item.caseKey} · {item.reviewerName}{item.reviewerContext === "external" ? "" : ` (${item.reviewerContext === "creator" ? "creator" : "project member"})`}</span><span>{item.outcome}</span></div><p className="mt-2 whitespace-pre-wrap text-sm">{item.note}</p></div>)}
           </CardContent>
         </Card>
       )}

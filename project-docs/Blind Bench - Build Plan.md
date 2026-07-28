@@ -668,6 +668,7 @@ These carry forward from [[Blind Bench - Architecture#v1 Scope & Deferred]] so t
 2. **P1 / #346:** lead every successful import into one review builder with Score runs or Compare attempts, blind preview, opaque share link, and anonymous reviewer flow.
 3. **P2 / #347:** aggregate collecting/closed evidence in Results; show provenance only to owners; unlock evidence, regression, SFT, or DPO reuse only from eligible closed results with explicit exclusions.
 4. **P3 / #348:** preserve legacy URLs without presenting cycles/campaigns/sessions/matchups as primary concepts; align docs and canonical browser verification.
+5. **Native self-review / #367:** let any owner/editor start or resume Score runs and Compare attempts from the result page on a dedicated provenance-free surface. Snapshot reviewer context (`creator`, `project_member`, `external`), disclose that project-member judgments are not independent, include them in aggregates with attribution, and leave regression/training reuse gates unchanged.
 
 **Release gate:** synthetic import → opaque anonymous review → judgment/comment → owner result → eligible reuse must pass without reviewer metadata leakage. Unit/component coverage does not replace the deployed two-principal check tracked in #339.
 

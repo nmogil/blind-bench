@@ -166,7 +166,7 @@ export const getOwnerCampaign = query({
   handler: async (ctx, args) => {
     const campaign = await ctx.db.get(args.campaignId);
     if (!campaign) throw new Error("Review not found.");
-    await requireProjectRole(ctx, campaign.projectId, ["owner", "editor"]);
+    const { userId } = await requireProjectRole(ctx, campaign.projectId, ["owner", "editor"]);
     const [items, decisions, sessions, regressionCases] = await Promise.all([
       ctx.db
         .query("verdictReviewItems")
@@ -187,6 +187,9 @@ export const getOwnerCampaign = query({
         .withIndex("by_campaign", (q) => q.eq("verdictCampaignId", campaign._id))
         .collect(),
     ]);
+    const sessionByUser = new Map(
+      sessions.map((session) => [String(session.reviewerUserId), session]),
+    );
     const displayNameByUser = new Map(
       sessions.map((session) => [String(session.reviewerUserId), session.reviewerDisplayName]),
     );
@@ -234,6 +237,7 @@ export const getOwnerCampaign = query({
 
     const comments: Array<{
       readonly reviewerName: string;
+      readonly reviewerContext: "creator" | "project_member" | "external";
       readonly comment: string;
       readonly target: Doc<"agentTraceComments">["target"];
       readonly traceId: Id<"agentTraces">;
@@ -247,6 +251,7 @@ export const getOwnerCampaign = query({
         if (row.verdictCampaignId !== campaign._id) continue;
         comments.push({
           reviewerName: reviewerNameById.get(String(row.userId)) ?? "Guest reviewer",
+          reviewerContext: sessionByUser.get(String(row.userId))?.reviewerContext ?? "external",
           comment: row.comment,
           target: row.target,
           traceId: row.agentTraceId,
@@ -265,6 +270,19 @@ export const getOwnerCampaign = query({
       reviewerNames: [...reviewerNameById.values()].sort((left, right) =>
         left.localeCompare(right),
       ),
+      reviewers: [...reviewerIds].map((reviewerId) => ({
+        displayName: reviewerNameById.get(reviewerId) ?? "Guest reviewer",
+        context: sessionByUser.get(reviewerId)?.reviewerContext ?? "external",
+        judgments: decisions.filter((decision) => String(decision.userId) === reviewerId).length,
+      })).sort((left, right) => left.displayName.localeCompare(right.displayName)),
+      myReview: (() => {
+        const session = sessionByUser.get(String(userId));
+        if (!session) return null;
+        return {
+          complete: session.completedAt !== undefined,
+          judgments: decisions.filter((decision) => decision.userId === userId).length,
+        };
+      })(),
       regressionCount: regressionCases.length,
       runs,
       comments,
@@ -374,6 +392,83 @@ export const promoteAcceptedRuns = mutation({
   },
 });
 
+async function createVerdictCampaignSession(
+  ctx: MutationCtx,
+  campaign: Doc<"verdictReviewCampaigns">,
+  reviewerUserId: Id<"users">,
+  reviewerDisplayName: string,
+  reviewerContext: "creator" | "project_member" | "external",
+): Promise<{ readonly sessionToken: string }> {
+  const existing = await ctx.db
+    .query("agentTraceReviewSessions")
+    .withIndex("by_verdict_campaign_and_reviewer", (q) =>
+      q.eq("verdictCampaignId", campaign._id).eq("reviewerUserId", reviewerUserId),
+    )
+    .unique();
+  if (existing) {
+    const patch: {
+      reviewerDisplayName?: string;
+      reviewerContext?: "creator" | "project_member" | "external";
+    } = {};
+    if (existing.reviewerDisplayName !== reviewerDisplayName) {
+      patch.reviewerDisplayName = reviewerDisplayName;
+    }
+    if (
+      existing.reviewerContext === undefined ||
+      (existing.reviewerContext === "external" && reviewerContext !== "external")
+    ) {
+      patch.reviewerContext = reviewerContext;
+    }
+    if (Object.keys(patch).length > 0) await ctx.db.patch(existing._id, patch);
+    return { sessionToken: existing.token };
+  }
+
+  const items = await ctx.db
+    .query("verdictReviewItems")
+    .withIndex("by_campaign", (q) => q.eq("campaignId", campaign._id))
+    .collect();
+  if (items.length === 0) throw new Error("This review has no runs.");
+  const token = generateToken();
+  await ctx.db.insert("agentTraceReviewSessions", {
+    projectId: campaign.projectId,
+    reviewerUserId,
+    token,
+    kind: "verdict_campaign",
+    verdictCampaignId: campaign._id,
+    reviewerDisplayName,
+    reviewerContext,
+    traceOrder: fisherYatesShuffle(items).map((item) => item.agentTraceId),
+    currentIndex: 0,
+    visibleCount: items.length,
+  });
+  return { sessionToken: token };
+}
+
+/** Start or resume an owner/editor review through the restricted reviewer surface. */
+export const startSelfReview = mutation({
+  args: { campaignId: v.id("verdictReviewCampaigns") },
+  handler: async (ctx, args) => {
+    const campaign = await ctx.db.get(args.campaignId);
+    if (!campaign) throw new Error("Review not found.");
+    const { userId } = await requireProjectRole(ctx, campaign.projectId, [
+      "owner",
+      "editor",
+    ]);
+    if (campaign.status !== "open") {
+      throw new Error("Open this review before adding your judgment.");
+    }
+    const user = await ctx.db.get(userId);
+    const displayName = user?.name?.trim() || user?.email?.trim() || "Project reviewer";
+    return await createVerdictCampaignSession(
+      ctx,
+      campaign,
+      userId,
+      displayName.slice(0, 80),
+      campaign.createdById === userId ? "creator" : "project_member",
+    );
+  },
+});
+
 /** Redeem a public share token for one stable, reviewer-bound opaque session. */
 export const joinCampaign = mutation({
   args: { shareToken: v.string(), displayName: v.string() },
@@ -399,36 +494,13 @@ export const joinCampaign = mutation({
     }
     const displayName = args.displayName.trim().slice(0, 80);
     if (!displayName) throw new Error("Add your display name before starting.");
-    const existing = await ctx.db
-      .query("agentTraceReviewSessions")
-      .withIndex("by_verdict_campaign_and_reviewer", (q) =>
-        q.eq("verdictCampaignId", campaign._id).eq("reviewerUserId", userId),
-      )
-      .unique();
-    if (existing) {
-      if (existing.reviewerDisplayName !== displayName) {
-        await ctx.db.patch(existing._id, { reviewerDisplayName: displayName });
-      }
-      return { sessionToken: existing.token };
-    }
-    const items = await ctx.db
-      .query("verdictReviewItems")
-      .withIndex("by_campaign", (q) => q.eq("campaignId", campaign._id))
-      .collect();
-    if (items.length === 0) throw new Error("This review has no runs.");
-    const token = generateToken();
-    await ctx.db.insert("agentTraceReviewSessions", {
-      projectId: campaign.projectId,
-      reviewerUserId: userId,
-      token,
-      kind: "verdict_campaign",
-      verdictCampaignId: campaign._id,
-      reviewerDisplayName: displayName,
-      traceOrder: fisherYatesShuffle(items).map((item) => item.agentTraceId),
-      currentIndex: 0,
-      visibleCount: items.length,
-    });
-    return { sessionToken: token };
+    return await createVerdictCampaignSession(
+      ctx,
+      campaign,
+      userId,
+      displayName,
+      "external",
+    );
   },
 });
 
@@ -454,6 +526,7 @@ export const getReview = query({
       title: "Blind run review",
       projectName: project.name,
       instructions: campaign.instructions,
+      reviewerContext: session.reviewerContext ?? "external",
       status: campaign.status,
       progress: { judged: decisions.length, total },
       complete: decisions.length >= total || session.completedAt !== undefined,

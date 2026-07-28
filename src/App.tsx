@@ -39,6 +39,7 @@ const Denied = lazy(() => import("./routes/errors/Denied").then(m => ({ default:
 const QuickCompare = lazy(() => import("./routes/compare/QuickCompare").then(m => ({ default: m.QuickCompare })));
 const ReviewDemo = lazy(() => import("./routes/review/DemoDeck").then(m => ({ default: m.DemoDeck })));
 const ComparisonReview = lazy(() => import("./routes/review/ComparisonReview").then(m => ({ default: m.ComparisonReview })));
+const ComparisonSelfReview = lazy(() => import("./routes/review/ComparisonReview").then(m => ({ default: m.ComparisonSelfReview })));
 const SessionDeck = lazy(() => import("./routes/review/SessionDeck").then(m => ({ default: m.SessionDeck })));
 const ReviewRunStarter = lazy(() => import("./routes/review/ReviewStarter").then(m => ({ default: m.ReviewRunStarter })));
 const ReviewCycleStarter = lazy(() => import("./routes/review/ReviewStarter").then(m => ({ default: m.ReviewCycleStarter })));
@@ -56,6 +57,7 @@ const ComparisonCampaignDetail = lazy(() => import("./routes/orgs/projects/Compa
 const ReviewBuilder = lazy(() => import("./routes/orgs/projects/ReviewBuilder").then(m => ({ default: m.ReviewBuilder })));
 const VerdictReviewDetail = lazy(() => import("./routes/orgs/projects/VerdictReviewDetail").then(m => ({ default: m.VerdictReviewDetail })));
 const VerdictReview = lazy(() => import("./routes/review/VerdictReview").then(m => ({ default: m.VerdictReview })));
+const VerdictSelfReview = lazy(() => import("./routes/review/VerdictReview").then(m => ({ default: m.VerdictSelfReview })));
 const ReviewResults = lazy(() => import("./routes/orgs/projects/ReviewResults").then(m => ({ default: m.ReviewResults })));
 const IngestEndpoint = lazy(() => import("./routes/orgs/projects/IngestEndpoint").then(m => ({ default: m.IngestEndpoint })));
 const ImportRuns = lazy(() => import("./routes/orgs/projects/ImportRuns").then(m => ({ default: m.ImportRuns })));
@@ -89,6 +91,8 @@ export function App() {
           <Route path="/" element={<RootRedirect />} />
           <Route path="/welcome" element={<WelcomeFirstRun />} />
           <Route path="/onboarding" element={<Onboarding />} />
+          <Route path="/review/self/campaign/:sessionToken" element={<ComparisonSelfReview />} />
+          <Route path="/review/self/verdict/:sessionToken" element={<VerdictSelfReview />} />
           <Route path="/review/session/:sessionId" element={<SessionDeck />} />
           <Route path="/review/start/run/:runId" element={<ReviewRunStarter />} />
           <Route path="/review/start/cycle/:cycleId" element={<ReviewCycleStarter />} />

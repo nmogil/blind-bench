@@ -439,7 +439,7 @@ export const getOwnerCampaign = query({
   handler: async (ctx, args) => {
     const campaign = await ctx.db.get(args.campaignId);
     if (!campaign) throw new Error("Comparison campaign not found.");
-    await requireProjectRole(ctx, campaign.projectId, ["owner", "editor"]);
+    const { userId } = await requireProjectRole(ctx, campaign.projectId, ["owner", "editor"]);
     const matchups = await ctx.db
       .query("agentTraceMatchups")
       .withIndex("by_campaign", (q) => q.eq("campaignId", campaign._id))
@@ -448,6 +448,9 @@ export const getOwnerCampaign = query({
       .query("agentTraceReviewSessions")
       .withIndex("by_campaign_and_reviewer", (q) => q.eq("campaignId", campaign._id))
       .collect();
+    const sessionByReviewer = new Map(
+      reviewSessions.map((session) => [String(session.reviewerUserId), session]),
+    );
     const displayNameByReviewer = new Map(
       reviewSessions.map((session) => [
         String(session.reviewerUserId),
@@ -458,6 +461,7 @@ export const getOwnerCampaign = query({
     const candidateA = new Set<string>();
     const candidateB = new Set<string>();
     const reviewers = new Map<string, Id<"users">>();
+    const decisionCountByReviewer = new Map<string, number>();
     const feedbackRows: Array<{
       caseKey: string;
       reviewerId: string;
@@ -496,7 +500,12 @@ export const getOwnerCampaign = query({
       const caseCounts = new Map<string, number>();
       if (decisions.length > 0) results.reviewedCases++;
       for (const decision of decisions) {
-        reviewers.set(String(decision.userId), decision.userId);
+        const reviewerId = String(decision.userId);
+        reviewers.set(reviewerId, decision.userId);
+        decisionCountByReviewer.set(
+          reviewerId,
+          (decisionCountByReviewer.get(reviewerId) ?? 0) + 1,
+        );
         results.judgments++;
         caseCounts.set(decision.winner, (caseCounts.get(decision.winner) ?? 0) + 1);
         if (decision.note) {
@@ -554,9 +563,23 @@ export const getOwnerCampaign = query({
       candidateA: [...candidateA].sort(),
       candidateB: [...candidateB].sort(),
       reviewerNames: reviewerNames.sort((left, right) => left.localeCompare(right)),
+      reviewers: [...reviewers.keys()].map((reviewerId) => ({
+        displayName: reviewerNameById.get(reviewerId) ?? "Guest reviewer",
+        context: sessionByReviewer.get(reviewerId)?.reviewerContext ?? "external",
+        judgments: decisionCountByReviewer.get(reviewerId) ?? 0,
+      })).sort((left, right) => left.displayName.localeCompare(right.displayName)),
+      myReview: (() => {
+        const session = sessionByReviewer.get(String(userId));
+        if (!session) return null;
+        return {
+          complete: session.completedAt !== undefined,
+          judgments: decisionCountByReviewer.get(String(userId)) ?? 0,
+        };
+      })(),
       feedback: feedbackRows.map(({ reviewerId, ...row }) => ({
         ...row,
         reviewerName: reviewerNameById.get(reviewerId) ?? "Guest reviewer",
+        reviewerContext: sessionByReviewer.get(reviewerId)?.reviewerContext ?? "external",
       })),
       results: {
         ...results,
@@ -646,6 +669,89 @@ async function campaignSession(ctx: ReadCtx, token: string) {
   return { userId, session, campaign };
 }
 
+async function createComparisonCampaignSession(
+  ctx: MutationCtx,
+  campaign: Doc<"comparisonCampaigns">,
+  reviewerUserId: Id<"users">,
+  reviewerDisplayName: string,
+  reviewerContext: "creator" | "project_member" | "external",
+): Promise<{ readonly sessionToken: string }> {
+  const existing = await ctx.db
+    .query("agentTraceReviewSessions")
+    .withIndex("by_campaign_and_reviewer", (q) =>
+      q.eq("campaignId", campaign._id).eq("reviewerUserId", reviewerUserId),
+    )
+    .unique();
+  if (existing) {
+    const patch: {
+      reviewerDisplayName?: string;
+      reviewerContext?: "creator" | "project_member" | "external";
+    } = {};
+    if (existing.reviewerDisplayName !== reviewerDisplayName) {
+      patch.reviewerDisplayName = reviewerDisplayName;
+    }
+    if (
+      existing.reviewerContext === undefined ||
+      (existing.reviewerContext === "external" && reviewerContext !== "external")
+    ) {
+      patch.reviewerContext = reviewerContext;
+    }
+    if (Object.keys(patch).length > 0) await ctx.db.patch(existing._id, patch);
+    return { sessionToken: existing.token };
+  }
+
+  const matchups = await ctx.db
+    .query("agentTraceMatchups")
+    .withIndex("by_campaign", (q) => q.eq("campaignId", campaign._id))
+    .collect();
+  const ordered = fisherYatesShuffle(
+    matchups.filter((matchup) => matchup.comparabilityStatus === "valid"),
+  );
+  if (ordered.length === 0) throw new Error("This comparison has no reviewable pairs.");
+  const token = generateToken();
+  await ctx.db.insert("agentTraceReviewSessions", {
+    projectId: campaign.projectId,
+    reviewerUserId,
+    token,
+    kind: "campaign",
+    campaignId: campaign._id,
+    reviewerDisplayName,
+    reviewerContext,
+    campaignOrder: ordered.map((matchup, index) => ({
+      matchupId: matchup._id,
+      leftFirst: (token.charCodeAt(index % token.length) + index) % 2 === 0,
+    })),
+    currentIndex: 0,
+    visibleCount: Math.min(INITIAL_BATCH_SIZE, ordered.length),
+  });
+  return { sessionToken: token };
+}
+
+/** Start or resume an owner/editor comparison on the restricted review surface. */
+export const startSelfReview = mutation({
+  args: { campaignId: v.id("comparisonCampaigns") },
+  handler: async (ctx, args) => {
+    const campaign = await ctx.db.get(args.campaignId);
+    if (!campaign) throw new Error("Comparison campaign not found.");
+    const { userId } = await requireProjectRole(ctx, campaign.projectId, [
+      "owner",
+      "editor",
+    ]);
+    if (campaign.status !== "open") {
+      throw new Error("Open this comparison before adding your judgment.");
+    }
+    const user = await ctx.db.get(userId);
+    const displayName = user?.name?.trim() || user?.email?.trim() || "Project reviewer";
+    return await createComparisonCampaignSession(
+      ctx,
+      campaign,
+      userId,
+      displayName.slice(0, 80),
+      campaign.createdById === userId ? "creator" : "project_member",
+    );
+  },
+});
+
 /** Redeem a campaign share token for one user-bound opaque review session. */
 export const joinCampaign = mutation({
   args: { shareToken: v.string(), displayName: v.string() },
@@ -669,45 +775,15 @@ export const joinCampaign = mutation({
         "You're an editor on this project. You cannot participate in blind evaluation here.",
       );
     }
-    const existing = await ctx.db
-      .query("agentTraceReviewSessions")
-      .withIndex("by_campaign_and_reviewer", (q) =>
-        q.eq("campaignId", campaign._id).eq("reviewerUserId", userId),
-      )
-      .unique();
     const displayName = args.displayName.trim().slice(0, 80);
     if (!displayName) throw new Error("Add your display name before starting.");
-    if (existing) {
-      if (displayName && existing.reviewerDisplayName !== displayName) {
-        await ctx.db.patch(existing._id, { reviewerDisplayName: displayName });
-      }
-      return { sessionToken: existing.token };
-    }
-
-    const matchups = await ctx.db
-      .query("agentTraceMatchups")
-      .withIndex("by_campaign", (q) => q.eq("campaignId", campaign._id))
-      .collect();
-    const ordered = fisherYatesShuffle(
-      matchups.filter((matchup) => matchup.comparabilityStatus === "valid"),
+    return await createComparisonCampaignSession(
+      ctx,
+      campaign,
+      userId,
+      displayName,
+      "external",
     );
-    if (ordered.length === 0) throw new Error("This comparison has no reviewable pairs.");
-    const token = generateToken();
-    await ctx.db.insert("agentTraceReviewSessions", {
-      projectId: campaign.projectId,
-      reviewerUserId: userId,
-      token,
-      kind: "campaign",
-      campaignId: campaign._id,
-      reviewerDisplayName: displayName,
-      campaignOrder: ordered.map((matchup, index) => ({
-        matchupId: matchup._id,
-        leftFirst: (token.charCodeAt(index % token.length) + index) % 2 === 0,
-      })),
-      currentIndex: 0,
-      visibleCount: Math.min(INITIAL_BATCH_SIZE, ordered.length),
-    });
-    return { sessionToken: token };
   },
 });
 
@@ -734,6 +810,30 @@ const REVIEW_CHOICE = v.union(
   v.literal("same"),
   v.literal("neither"),
   v.literal("cannot_judge"),
+);
+const REVIEW_ATTEMPT = v.union(v.literal("first"), v.literal("second"));
+const COMMENT_TARGET = v.union(
+  v.object({ kind: v.literal("trace") }),
+  v.object({ kind: v.literal("step"), stepIndex: v.number() }),
+  v.object({ kind: v.literal("tool_call"), stepIndex: v.number() }),
+);
+const COMMENT_LABEL = v.union(
+  v.literal("suggestion"),
+  v.literal("issue"),
+  v.literal("praise"),
+  v.literal("question"),
+  v.literal("nitpick"),
+  v.literal("thought"),
+);
+const COMMENT_TAG = v.union(
+  v.literal("accuracy"),
+  v.literal("tone"),
+  v.literal("length"),
+  v.literal("relevance"),
+  v.literal("safety"),
+  v.literal("format"),
+  v.literal("clarity"),
+  v.literal("other"),
 );
 
 /** Save or revise one displayed campaign choice without trusting client ids. */
@@ -799,6 +899,57 @@ export const submitChoice = mutation({
   },
 });
 
+/** Add a comment to a visible attempt without exposing its source side. */
+export const addCurrentComment = mutation({
+  args: {
+    sessionToken: v.string(),
+    position: v.number(),
+    attempt: REVIEW_ATTEMPT,
+    target: COMMENT_TARGET,
+    comment: v.string(),
+    label: COMMENT_LABEL,
+    tags: v.optional(v.array(COMMENT_TAG)),
+  },
+  handler: async (ctx, args): Promise<Id<"agentTraceComments">> => {
+    const { userId, session, campaign } = await campaignSession(ctx, args.sessionToken);
+    if (campaign.status !== "open") throw new Error("This comparison is closed.");
+    const order = session.campaignOrder ?? [];
+    const visibleCount = Math.min(session.visibleCount ?? INITIAL_BATCH_SIZE, order.length);
+    if (!Number.isInteger(args.position) || args.position < 0 || args.position >= visibleCount) {
+      throw new Error("That comparison item is not available.");
+    }
+    const entry = order[args.position];
+    if (!entry) throw new Error("That comparison item is not available.");
+    const matchup = await ctx.db.get(entry.matchupId);
+    if (!matchup || matchup.campaignId !== campaign._id || matchup.comparabilityStatus !== "valid") {
+      throw new Error("That comparison item is no longer reviewable.");
+    }
+    const firstIsLeft = entry.leftFirst;
+    const traceId = args.attempt === "first"
+      ? (firstIsLeft ? matchup.leftTraceId : matchup.rightTraceId)
+      : (firstIsLeft ? matchup.rightTraceId : matchup.leftTraceId);
+    const trace = await ctx.db.get(traceId);
+    if (!trace) throw new Error("Review trajectory is no longer available.");
+    const body = args.comment.trim();
+    if (!body) throw new Error("Add a comment before saving.");
+    if (
+      args.target.kind !== "trace" &&
+      (args.target.stepIndex < 0 || args.target.stepIndex >= trace.stepCount)
+    ) {
+      throw new Error("That step is not part of this trace.");
+    }
+    return await ctx.db.insert("agentTraceComments", {
+      agentTraceId: trace._id,
+      projectId: trace.projectId,
+      userId,
+      target: args.target,
+      comment: body,
+      label: args.label,
+      tags: args.tags,
+    });
+  },
+});
+
 /** Reveal the next five frozen assignments without changing their order. */
 export const extendBatch = mutation({
   args: { sessionToken: v.string() },
@@ -854,6 +1005,7 @@ export const getReview = query({
       title: "Blind comparison",
       projectName: project.name,
       status: campaign.status,
+      reviewerContext: session.reviewerContext ?? "external",
       progress: {
         judged: decisions.size,
         visible: visibleCount,
@@ -865,8 +1017,6 @@ export const getReview = query({
         position: currentIndex,
         firstLabel: "A",
         secondLabel: "B",
-        firstSide: entry.leftFirst ? "left" as const : "right" as const,
-        secondSide: entry.leftFirst ? "right" as const : "left" as const,
         comparable: matchup.comparabilityStatus === "valid",
         divergenceStepIndex: matchup.divergenceStepIndex,
         candidateStep: candidateStep ? {

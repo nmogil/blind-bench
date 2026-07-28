@@ -27,6 +27,7 @@ export function VerdictReviewDetail() {
   const revokeTraining = useMutation(api.trainingApprovals.revoke);
   const openCampaign = useMutation(api.verdictReviewCampaigns.openCampaign);
   const closeCampaign = useMutation(api.verdictReviewCampaigns.closeCampaign);
+  const startSelfReview = useMutation(api.verdictReviewCampaigns.startSelfReview);
   const promoteRuns = useMutation(api.verdictReviewCampaigns.promoteAcceptedRuns);
   const generateExport = useAction(api.exports.generateExport);
   const downloadExport = useAction(api.exports.downloadExport);
@@ -49,6 +50,18 @@ export function VerdictReviewDetail() {
     } catch (cause: unknown) {
       setError(friendlyError(cause, "Could not open this review."));
     } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reviewNow() {
+    setBusy(true);
+    setError("");
+    try {
+      const { sessionToken } = await startSelfReview({ campaignId: id });
+      window.location.assign(`/review/self/verdict/${sessionToken}`);
+    } catch (cause: unknown) {
+      setError(friendlyError(cause, "Could not open your review."));
       setBusy(false);
     }
   }
@@ -165,6 +178,7 @@ export function VerdictReviewDetail() {
         </div>
         <div className="flex gap-2">
           {currentCampaign.status === "draft" && <Button onClick={open} disabled={busy}>Open for review</Button>}
+          {currentCampaign.status === "open" && <Button onClick={() => void reviewNow()} disabled={busy || currentCampaign.myReview?.complete}>{currentCampaign.myReview?.complete ? "Review complete" : currentCampaign.myReview ? "Continue review" : "Review now"}</Button>}
           {currentCampaign.status === "open" && <Button variant="outline" onClick={close} disabled={busy}><Lock className="h-4 w-4" /> Close</Button>}
         </div>
       </div>
@@ -188,7 +202,7 @@ export function VerdictReviewDetail() {
           </CardContent>
         </Card>
         <Metric title="Coverage" value={`${currentCampaign.results.reviewedRuns}/${currentCampaign.itemCount}`} detail={`${currentCampaign.results.judgments} judgments`} />
-        <Metric title="Reviewers" value={String(currentCampaign.results.reviewers)} detail={currentCampaign.reviewerNames.join(", ") || "Awaiting reviewers"} />
+        <Metric title="Reviewers" value={String(currentCampaign.results.reviewers)} detail={currentCampaign.reviewers.map((reviewer) => `${reviewer.displayName}${reviewer.context === "external" ? "" : ` (${reviewer.context === "creator" ? "creator" : "project member"})`}`).join(", ") || "Awaiting reviewers"} />
       </div>
 
       <Card className="mt-4">
@@ -248,7 +262,7 @@ export function VerdictReviewDetail() {
           <CardContent className="space-y-3">
             {currentCampaign.comments.map((comment, index) => (
               <div key={`${comment.traceId}-${index}`} className="rounded-lg border p-3">
-                <p className="text-xs text-muted-foreground">{comment.reviewerName} · {comment.target.kind === "trace" ? "whole run" : `${comment.target.kind.replace("_", " ")} ${comment.target.stepIndex + 1}`}</p>
+                <p className="text-xs text-muted-foreground">{comment.reviewerName}{comment.reviewerContext === "external" ? "" : ` (${comment.reviewerContext === "creator" ? "creator" : "project member"})`} · {comment.target.kind === "trace" ? "whole run" : `${comment.target.kind.replace("_", " ")} ${comment.target.stepIndex + 1}`}</p>
                 <p className="mt-2 whitespace-pre-wrap text-sm">{comment.comment}</p>
               </div>
             ))}

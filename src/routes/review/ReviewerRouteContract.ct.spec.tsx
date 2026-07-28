@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/experimental-ct-react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { OrgLayout } from "@/components/layouts/OrgLayout";
-import { ComparisonReview } from "./ComparisonReview";
-import { VerdictReview } from "./VerdictReview";
+import { ComparisonReview, ComparisonSelfReview } from "./ComparisonReview";
+import { VerdictReview, VerdictSelfReview } from "./VerdictReview";
 
 test("redirects an anonymous reviewer away from owner workspace routes", async ({ mount }) => {
   const component = await mount(
@@ -60,6 +60,32 @@ test("uses the exact project-scoped title for a blind comparison", async ({ moun
   await expect.poll(() => component.evaluate(() => document.title)).toBe(
     "Evaluation — Synthetic support quality",
   );
+});
+
+test("keeps native score self-review blind and discloses non-independence", async ({ mount }) => {
+  const component = await mount(
+    <MemoryRouter initialEntries={["/review/self/verdict/opaque-self-review-session"]}>
+      <Routes><Route path="/review/self/verdict/:sessionToken" element={<VerdictSelfReview />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  await expect(component).toContainText("Project-member review");
+  await expect(component).toContainText("your judgment is not independent");
+  await expect(component).not.toContainText("claude-sonnet");
+  await expect(component).not.toContainText("Source mapping");
+});
+
+test("keeps native comparison self-review blind and discloses non-independence", async ({ mount }) => {
+  const component = await mount(
+    <MemoryRouter initialEntries={["/review/self/campaign/opaque-self-review-session"]}>
+      <Routes><Route path="/review/self/campaign/:sessionToken" element={<ComparisonSelfReview />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  await expect(component).toContainText("Project-member review");
+  await expect(component).toContainText("your judgment is not independent");
+  await expect(component).not.toContainText("gpt-4o");
+  await expect(component).not.toContainText("Candidate A:");
 });
 
 test("shows the specified notice when a project editor opens a blind comparison", async ({ mount }) => {
