@@ -84,6 +84,12 @@ describe("blind comparison campaigns", () => {
       deduped: false,
       summary: { rows: 2, valid: 2, invalid: 0 },
     });
+    expect(Object.keys(imported).sort()).toEqual([
+      "campaignId",
+      "deduped",
+      "importedCases",
+      "summary",
+    ]);
     expect(JSON.stringify(imported.summary)).not.toContain("reschedule");
 
     const ownerView = await asOwner.query(api.comparisonCampaigns.getOwnerCampaign, {

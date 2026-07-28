@@ -9,7 +9,8 @@
  * `requireProjectRole` including evaluators (reviewers are first-class here).
  */
 import { v } from "convex/values";
-import { mutation, query } from "./_generated/server";
+import { internalMutation, mutation, query } from "./_generated/server";
+import type { MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { isBlindReviewer, requireProjectRole } from "./lib/auth";
 import { ensureMatchupSessionsForProjectReviewers } from "./lib/traceReviewSessions";
@@ -191,85 +192,128 @@ export const myVerdict = query({
 
 // --- step-level pairwise preference ------------------------------------------
 
+const MATCHUP_ARGS = {
+  leftTraceId: v.id("agentTraces"),
+  rightTraceId: v.id("agentTraces"),
+  divergenceStepIndex: v.number(),
+  leftBlindLabel: v.string(),
+  rightBlindLabel: v.string(),
+  campaignId: v.optional(v.id("comparisonCampaigns")),
+  caseKey: v.optional(v.string()),
+  segment: v.optional(v.string()),
+  sortOrder: v.optional(v.number()),
+};
+
+type MatchupInput = {
+  readonly leftTraceId: Id<"agentTraces">;
+  readonly rightTraceId: Id<"agentTraces">;
+  readonly divergenceStepIndex: number;
+  readonly leftBlindLabel: string;
+  readonly rightBlindLabel: string;
+  readonly campaignId?: Id<"comparisonCampaigns">;
+  readonly caseKey?: string;
+  readonly segment?: string;
+  readonly sortOrder?: number;
+};
+
+async function createMatchupRecord(
+  ctx: MutationCtx,
+  args: MatchupInput,
+  authorization: { readonly kind: "browser" } | {
+    readonly kind: "internal-import";
+    readonly projectId: Id<"projects">;
+  },
+): Promise<Id<"agentTraceMatchups">> {
+  const left = await ctx.db.get(args.leftTraceId);
+  const right = await ctx.db.get(args.rightTraceId);
+  if (!left || !right) throw new Error("Both traces must exist.");
+  if (left.projectId !== right.projectId) {
+    throw new Error("Both traces must be in the same project.");
+  }
+  if (authorization.kind === "browser") {
+    await requireProjectRole(ctx, left.projectId, ["owner", "editor"]);
+  } else if (left.projectId !== authorization.projectId) {
+    throw new Error("Both traces must be in the imported project.");
+  }
+  if (args.campaignId !== undefined) {
+    const campaign = await ctx.db.get(args.campaignId);
+    if (!campaign || campaign.projectId !== left.projectId) {
+      throw new Error("Comparison campaign not found in this project.");
+    }
+    if (!args.caseKey?.trim()) {
+      throw new Error("Campaign matchups require a case key.");
+    }
+  }
+  if (!Number.isInteger(args.divergenceStepIndex) || args.divergenceStepIndex < 0) {
+    throw new Error("Divergence step must be a non-negative integer.");
+  }
+  const [leftStep, rightStep] = await Promise.all([
+    ctx.db
+      .query("agentTraceSteps")
+      .withIndex("by_trace_and_index", (q) =>
+        q.eq("agentTraceId", args.leftTraceId).eq("stepIndex", args.divergenceStepIndex),
+      )
+      .unique(),
+    ctx.db
+      .query("agentTraceSteps")
+      .withIndex("by_trace_and_index", (q) =>
+        q.eq("agentTraceId", args.rightTraceId).eq("stepIndex", args.divergenceStepIndex),
+      )
+      .unique(),
+  ]);
+  if (!leftStep || !rightStep) {
+    throw new Error("Both traces must contain the divergence step.");
+  }
+  const comparable = leftStep.prefixHash === rightStep.prefixHash;
+  if (args.campaignId !== undefined && args.caseKey !== undefined) {
+    const existing = await ctx.db
+      .query("agentTraceMatchups")
+      .withIndex("by_campaign_case", (q) =>
+        q.eq("campaignId", args.campaignId).eq("caseKey", args.caseKey),
+      )
+      .unique();
+    if (existing) return existing._id;
+  }
+  const matchupId = await ctx.db.insert("agentTraceMatchups", {
+    projectId: left.projectId,
+    leftTraceId: args.leftTraceId,
+    rightTraceId: args.rightTraceId,
+    campaignId: args.campaignId,
+    caseKey: args.caseKey,
+    segment: args.segment,
+    sortOrder: args.sortOrder,
+    divergenceStepIndex: args.divergenceStepIndex,
+    leftBlindLabel: args.leftBlindLabel,
+    rightBlindLabel: args.rightBlindLabel,
+    prefixHash: comparable ? leftStep.prefixHash : undefined,
+    comparabilityStatus: comparable ? "valid" : "invalid",
+    invalidReason: comparable ? undefined : "prefix_mismatch",
+  });
+  if (comparable && args.campaignId === undefined) {
+    await ensureMatchupSessionsForProjectReviewers(ctx, matchupId, left.projectId);
+  }
+  return matchupId;
+}
+
 /** Owner/editor sets up a pairwise between two traces at a divergence point. */
 export const createMatchup = mutation({
-  args: {
-    leftTraceId: v.id("agentTraces"),
-    rightTraceId: v.id("agentTraces"),
-    divergenceStepIndex: v.number(),
-    leftBlindLabel: v.string(),
-    rightBlindLabel: v.string(),
-    campaignId: v.optional(v.id("comparisonCampaigns")),
-    caseKey: v.optional(v.string()),
-    segment: v.optional(v.string()),
-    sortOrder: v.optional(v.number()),
-  },
+  args: MATCHUP_ARGS,
+  handler: async (ctx, args): Promise<Id<"agentTraceMatchups">> =>
+    await createMatchupRecord(ctx, args, { kind: "browser" }),
+});
+
+/** Materialize one campaign matchup after token/browser auth at the action seam. */
+export const createMatchupForImport = internalMutation({
+  args: { projectId: v.id("projects"), ...MATCHUP_ARGS },
   handler: async (ctx, args): Promise<Id<"agentTraceMatchups">> => {
-    const left = await ctx.db.get(args.leftTraceId);
-    const right = await ctx.db.get(args.rightTraceId);
-    if (!left || !right) throw new Error("Both traces must exist.");
-    if (left.projectId !== right.projectId) {
-      throw new Error("Both traces must be in the same project.");
+    const { projectId, ...matchup } = args;
+    if (matchup.campaignId === undefined || matchup.caseKey === undefined) {
+      throw new Error("Imported matchups require a campaign and case key.");
     }
-    await requireProjectRole(ctx, left.projectId, ["owner", "editor"]);
-    if (args.campaignId !== undefined) {
-      const campaign = await ctx.db.get(args.campaignId);
-      if (!campaign || campaign.projectId !== left.projectId) {
-        throw new Error("Comparison campaign not found in this project.");
-      }
-      if (!args.caseKey?.trim()) {
-        throw new Error("Campaign matchups require a case key.");
-      }
-    }
-    if (!Number.isInteger(args.divergenceStepIndex) || args.divergenceStepIndex < 0) {
-      throw new Error("Divergence step must be a non-negative integer.");
-    }
-    const [leftStep, rightStep] = await Promise.all([
-      ctx.db
-        .query("agentTraceSteps")
-        .withIndex("by_trace_and_index", (q) =>
-          q.eq("agentTraceId", args.leftTraceId).eq("stepIndex", args.divergenceStepIndex),
-        )
-        .unique(),
-      ctx.db
-        .query("agentTraceSteps")
-        .withIndex("by_trace_and_index", (q) =>
-          q.eq("agentTraceId", args.rightTraceId).eq("stepIndex", args.divergenceStepIndex),
-        )
-        .unique(),
-    ]);
-    if (!leftStep || !rightStep) {
-      throw new Error("Both traces must contain the divergence step.");
-    }
-    const comparable = leftStep.prefixHash === rightStep.prefixHash;
-    if (args.campaignId !== undefined && args.caseKey !== undefined) {
-      const existing = await ctx.db
-        .query("agentTraceMatchups")
-        .withIndex("by_campaign_case", (q) =>
-          q.eq("campaignId", args.campaignId).eq("caseKey", args.caseKey),
-        )
-        .unique();
-      if (existing) return existing._id;
-    }
-    const matchupId = await ctx.db.insert("agentTraceMatchups", {
-      projectId: left.projectId,
-      leftTraceId: args.leftTraceId,
-      rightTraceId: args.rightTraceId,
-      campaignId: args.campaignId,
-      caseKey: args.caseKey,
-      segment: args.segment,
-      sortOrder: args.sortOrder,
-      divergenceStepIndex: args.divergenceStepIndex,
-      leftBlindLabel: args.leftBlindLabel,
-      rightBlindLabel: args.rightBlindLabel,
-      prefixHash: comparable ? leftStep.prefixHash : undefined,
-      comparabilityStatus: comparable ? "valid" : "invalid",
-      invalidReason: comparable ? undefined : "prefix_mismatch",
+    return await createMatchupRecord(ctx, matchup, {
+      kind: "internal-import",
+      projectId,
     });
-    if (comparable && args.campaignId === undefined) {
-      await ensureMatchupSessionsForProjectReviewers(ctx, matchupId, left.projectId);
-    }
-    return matchupId;
   },
 });
 

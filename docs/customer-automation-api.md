@@ -1,6 +1,6 @@
 # Blind Bench customer automation API
 
-Use this API to upload completed `eval-record` v1 artifacts or strict Harbor/Pi coding-run evidence and automate blind verdict reviews without access to the Blind Bench backend repository.
+Use this API to upload completed `eval-record` v1 artifacts, strict Harbor/Pi coding-run evidence, or paired-comparison CSVs and automate blind reviews without access to the Blind Bench backend repository.
 
 ## Prerequisite and authentication
 
@@ -26,8 +26,8 @@ Tokens are project-scoped and use an exact capability allowlist:
 
 | Scope | Allows |
 |---|---|
-| `traces:write` | Upload native `eval-record` v1, strict full-span eval runs, or OTLP traces |
-| `reviews:write` | Create/open and close verdict reviews |
+| `traces:write` | Upload native `eval-record` v1, strict full-span eval runs, OTLP traces, or paired-comparison candidates |
+| `reviews:write` | Create/open and close verdict reviews; open paired comparisons when combined with `traces:write` |
 | `reviews:read` | Read management-safe review status |
 
 The default **Ingest only** preset grants only `traces:write`. Tokens issued before scoped tokens existed are also ingest-only. Revocation immediately disables every endpoint.
@@ -72,6 +72,34 @@ curl -X POST "$BLINDBENCH_URL/ingest/v1/eval-runs" \
 This endpoint accepts exactly `{ "runs": [artifact, ...] }` with 1–50 strict `mogil.harbor-evidence` `1.0` artifacts and returns `{complete, imported, deduped, invalid}` counts. It validates chronological stable events, tool call/result linkage, termination, objective outcomes, reference/hash bindings, and coding evidence before reserving the batch. Raw evidence is retained privately and separately from the bounded blinded reviewer projection. See [`full-span-ingest.md`](./full-span-ingest.md) for the complete contract.
 
 Keep `run.id` stable. Unlike native eval records, review creation uses this ID directly (for example `harbor-task-42`, not a prefixed ID).
+
+## Upload and open a paired comparison
+
+`POST /api/v1/comparisons` requires **both** `traces:write` and `reviews:write`. Legacy, ingest-only, and partial-scope tokens are rejected. The project and importing actor come from the token; the endpoint never accepts a project ID.
+
+Pass the required 1–120 character comparison name in the non-secret `name` query parameter. Send the strict paired CSV as the raw UTF-8 `text/csv` body:
+
+```bash
+curl -X POST "$BLINDBENCH_URL/api/v1/comparisons?name=Baseline%20vs%20candidate" \
+  -H "Authorization: Bearer $BLINDBENCH_API_TOKEN" \
+  -H "Content-Type: text/csv" \
+  --data-binary @paired-comparison.csv
+```
+
+Required columns are `case_id`, `context`, `candidate_a`, and `candidate_b`. The endpoint applies the same strict parser and exact 8 MiB UTF-8 limit as the browser importer. It retains the raw payload privately, materializes blinded candidate traces and matchups, and opens the completed comparison.
+
+```json
+{
+  "comparison_id": "k57...",
+  "status": "open",
+  "case_count": 12,
+  "imported_cases": 12,
+  "deduped": false,
+  "review_url": "https://blindbench.dev/review/campaign/opaque-token"
+}
+```
+
+The receipt contains no CSV content or candidate provenance. SHA-256 idempotency is scoped to the token-derived project and the exact CSV bytes. Replaying the same CSV returns the same open comparison and reviewer URL with `"imported_cases": 0` and `"deduped": true`; it does not duplicate raw files, traces, or matchups. The same bytes uploaded with a token for another project create an independent comparison in that project.
 
 ## Create and open a review
 
@@ -155,6 +183,8 @@ export BLINDBENCH_API_TOKEN="..."
 
 npm run blindbench -- --help
 npm run blindbench -- upload ./eval-record.json
+npm run blindbench -- comparison-upload ./paired-comparison.csv \
+  --name "Baseline vs candidate"
 npm run blindbench -- create \
   --name "Release candidate review" \
   --instructions "Judge correctness and completeness." \
@@ -165,7 +195,7 @@ npm run blindbench -- status --review-id 'k57...'
 npm run blindbench -- close --review-id 'k57...'
 ```
 
-The CLI never prints the API token or raw artifact records. Upload output is counts-only; review output is restricted to IDs, status/counts, and the reviewer URL.
+The CLI never prints the API token, CSV content, raw artifact records, or provider error bodies. Tokens are read only from `BLINDBENCH_API_TOKEN`; CSV contents are read from disk and never enter argv. Upload output is counts-only; review output is restricted to IDs, status/counts, and the reviewer URL.
 
 ## Errors and limits
 
@@ -173,11 +203,12 @@ All endpoint errors are JSON: `{ "error": "..." }`.
 
 | HTTP status | Meaning |
 |---|---|
-| `400` | Invalid JSON, missing/unknown field, malformed ID, duplicate trace ID |
+| `400` | Invalid request fields, name, UTF-8, JSON, CSV, ID, or duplicate trace ID |
 | `401` | Missing, invalid, or revoked token |
 | `403` | Token lacks the exact required scope |
 | `404` | Review or trace is absent from the token's project (including cross-project IDs) |
 | `409` | Trace is not ready, idempotency conflict, or invalid lifecycle transition |
-| `413` | Request body is too large or more than 50 trace IDs were supplied |
+| `413` | JSON/CSV request body is too large or more than 50 trace IDs were supplied |
+| `415` | Comparison upload is missing `Content-Type: text/csv` |
 
-Review API endpoints do not expose wildcard CORS headers. Call them from server-side automation or the CLI, not untrusted browser code.
+Automation API endpoints do not expose wildcard CORS headers. Call them from server-side automation or the CLI, not untrusted browser code.

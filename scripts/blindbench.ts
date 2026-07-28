@@ -7,6 +7,7 @@ const HELP = `Blind Bench customer CLI
 
 Usage:
   npm run blindbench -- upload <eval-record.json>
+  npm run blindbench -- comparison-upload <paired.csv> --name <name>
   npm run blindbench -- create --name <name> --idempotency-key <key> --trace-id <id> [--trace-id <id> ...] [--instructions <text>]
   npm run blindbench -- status --review-id <id>
   npm run blindbench -- close --review-id <id>
@@ -24,6 +25,7 @@ type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Resp
 type ParsedCommand =
   | { readonly kind: "help" }
   | { readonly kind: "upload"; readonly path: string }
+  | { readonly kind: "comparison-upload"; readonly path: string; readonly name: string }
   | { readonly kind: "create"; readonly name: string; readonly instructions?: string; readonly idempotencyKey: string; readonly traceIds: ReadonlyArray<string> }
   | { readonly kind: "status"; readonly reviewId: string }
   | { readonly kind: "close"; readonly reviewId: string };
@@ -52,6 +54,19 @@ export function parseArgs(argv: ReadonlyArray<string>): ParseOutcome {
   if (command === "upload") {
     if (argv.length !== 2 || argv[1] === undefined || argv[1].startsWith("--")) return { ok: false, error: "upload requires exactly one artifact path" };
     return { ok: true, command: { kind: "upload", path: argv[1] } };
+  }
+  if (command === "comparison-upload") {
+    const path = argv[1];
+    if (path === undefined || path.startsWith("--")) {
+      return { ok: false, error: "comparison-upload requires exactly one CSV path" };
+    }
+    const flags = parseFlags(argv.slice(2), new Set(["--name"]));
+    if (!(flags instanceof Map)) return flags;
+    const name = flags.get("--name")?.[0]?.trim() ?? "";
+    if (!name || name.length > 120) {
+      return { ok: false, error: "comparison-upload requires --name with 1 to 120 characters" };
+    }
+    return { ok: true, command: { kind: "comparison-upload", path, name } };
   }
   if (command === "create") {
     const flags = parseFlags(argv.slice(1), new Set(["--name", "--instructions", "--idempotency-key", "--trace-id"]), new Set(["--trace-id"]));
@@ -110,6 +125,26 @@ function validateUploadResponse(record: Record<string, unknown>): void {
   requireCount(record, "deduped");
   requireCount(record, "invalid");
   if (typeof record.truncated !== "boolean") {
+    throw new Error("Blind Bench returned an invalid response.");
+  }
+}
+
+function validateComparisonResponse(record: Record<string, unknown>): void {
+  requireString(record, "comparison_id");
+  if (requireString(record, "status") !== "open") {
+    throw new Error("Blind Bench returned an invalid response.");
+  }
+  requireCount(record, "case_count");
+  requireCount(record, "imported_cases");
+  if (typeof record.deduped !== "boolean") {
+    throw new Error("Blind Bench returned an invalid response.");
+  }
+  const reviewUrl = requireString(record, "review_url");
+  try {
+    if (new URL(reviewUrl).protocol !== "https:") {
+      throw new Error("Invalid protocol");
+    }
+  } catch {
     throw new Error("Blind Bench returned an invalid response.");
   }
 }
@@ -195,6 +230,29 @@ export async function runCli(
   }
 
   try {
+    if (parsed.command.kind === "comparison-upload") {
+      let csv: string;
+      try {
+        const bytes = await readFile(parsed.command.path);
+        csv = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      } catch {
+        io.error("Could not read a valid UTF-8 paired CSV.");
+        return 2;
+      }
+      const query = new URLSearchParams({ name: parsed.command.name });
+      const result = await request(
+        fetcher,
+        `${baseUrl}/api/v1/comparisons?${query.toString()}`,
+        token,
+        { method: "POST", headers: { "Content-Type": "text/csv" }, body: csv },
+      );
+      validateComparisonResponse(result);
+      io.out(
+        `Comparison ${safeString(result, "comparison_id")} is open: cases=${safeNumber(result, "case_count")} imported=${safeNumber(result, "imported_cases")} deduped=${result.deduped === true ? 1 : 0}.`,
+      );
+      io.out(`Reviewer URL: ${safeString(result, "review_url")}`);
+      return 0;
+    }
     if (parsed.command.kind === "upload") {
       let raw: string;
       try {
