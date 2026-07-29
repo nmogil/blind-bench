@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { comparisonChoiceForKey, comparisonChoiceForSwipe } from "./comparisonControls";
+import { comparisonChoiceForKey } from "./comparisonControls";
 
 describe("blind comparison controls", () => {
   it.each([
@@ -13,13 +13,5 @@ describe("blind comparison controls", () => {
     ["Enter", null],
   ])("maps %s to %s", (key, expected) => {
     expect(comparisonChoiceForKey(key)).toBe(expected);
-  });
-
-  it("maps directional swipes without triggering near the threshold", () => {
-    expect(comparisonChoiceForSwipe(-91)).toBe("first");
-    expect(comparisonChoiceForSwipe(91)).toBe("second");
-    expect(comparisonChoiceForSwipe(-90)).toBeNull();
-    expect(comparisonChoiceForSwipe(90)).toBeNull();
-    expect(comparisonChoiceForSwipe(0)).toBeNull();
   });
 });

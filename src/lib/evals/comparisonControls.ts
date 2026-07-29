@@ -13,12 +13,3 @@ export function comparisonChoiceForKey(key: string): VisibleComparisonChoice | n
   if (key.toLowerCase() === "s") return "cannot_judge";
   return null;
 }
-
-export function comparisonChoiceForSwipe(
-  horizontalOffset: number,
-  threshold = 90,
-): "first" | "second" | null {
-  if (horizontalOffset < -threshold) return "first";
-  if (horizontalOffset > threshold) return "second";
-  return null;
-}

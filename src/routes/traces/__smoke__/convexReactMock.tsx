@@ -39,8 +39,36 @@ const getBodyFn = async () => FIXTURE_BODY;
 const importPairedComparison = async () => ({ campaignId: "campaign-import-test" });
 const getComparisonContent = async () => ({
   context: "Synthetic shared context",
-  firstCandidate: "First synthetic attempt",
-  secondCandidate: "Second synthetic attempt",
+  firstCandidate: JSON.stringify({
+    summary: "First synthetic attempt",
+    has_violation: false,
+    module_name: "warm_transfer",
+    result: {
+      call_overview: {
+        call_duration_assessment: "too_long",
+        call_outcome: "Customer enrolled, completed payment setup, and scheduled a welcome call.",
+      },
+      coaching_recommendations: {
+        areas_for_improvement: ["Condense the contract walkthrough without losing clarity."],
+        strengths: ["Clear consent", "Thorough documentation"],
+      },
+    },
+  }),
+  secondCandidate: JSON.stringify({
+    summary: "Second synthetic attempt",
+    has_violation: false,
+    module_name: "warm_transfer",
+    result: {
+      call_overview: {
+        call_duration_assessment: "acceptable",
+        call_outcome: "Customer enrolled and completed documentation and payment setup.",
+      },
+      coaching_recommendations: {
+        areas_for_improvement: ["Keep transitions concise."],
+        strengths: ["Clear consent", "Efficient explanation"],
+      },
+    },
+  }),
 });
 const noopMutation = async () => undefined;
 const createVerdictReview = async () => "verdict-review-test";
