@@ -88,6 +88,33 @@ test("keeps native comparison self-review blind and discloses non-independence",
   await expect(component).not.toContainText("Candidate A:");
 });
 
+test("keeps reading separate from explicit comparison choices", async ({ mount }) => {
+  const component = await mount(
+    <MemoryRouter initialEntries={["/review/self/campaign/opaque-self-review-session"]}>
+      <Routes><Route path="/review/self/campaign/:sessionToken" element={<ComparisonSelfReview />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  await expect(component.getByRole("button", { name: "Choose Attempt 1" })).toBeVisible();
+  await expect(component.getByRole("button", { name: "Choose Attempt 2" })).toBeVisible();
+  const firstOutput = component.getByText("First synthetic attempt", { exact: true });
+  await expect(firstOutput).toBeVisible();
+  await expect.poll(() => firstOutput.evaluate((node) => node.closest("button") === null)).toBe(true);
+});
+
+test("keeps comparison choices usable without horizontal page scroll on mobile", async ({ mount, page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  const component = await mount(
+    <MemoryRouter initialEntries={["/review/self/campaign/opaque-self-review-session"]}>
+      <Routes><Route path="/review/self/campaign/:sessionToken" element={<ComparisonSelfReview />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  await expect(component.getByRole("button", { name: "Choose Attempt 1" })).toBeVisible();
+  await expect(component.getByRole("button", { name: "Cannot judge" })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+});
+
 test("shows the specified notice when a project editor opens a blind comparison", async ({ mount }) => {
   const component = await mount(
     <MemoryRouter initialEntries={["/review/campaign/opaque-share-token"]}>
