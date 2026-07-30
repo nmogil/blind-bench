@@ -154,6 +154,48 @@ test("renders Markdown without exposing hidden hrefs, image alt text, raw URLs, 
   expect(clipboard).not.toMatch(/fictional-provider|fictional-model|HIDDEN_VERIFIER_CANARY|private|data:image|harbor\/pi|artifactHostile|https?:\/\//i);
 });
 
+test("removes all Markdown image reference forms from rendered and copied text", async ({ mount, page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const component = await mount(
+    <ReviewArtifactList
+      artifacts={[
+        {
+          id: "markdown-reference-images",
+          kind: "rich_text",
+          title: "Markdown reference images",
+          body: [
+            "Intro reviewer text",
+            "[Ordinary link label](https://fictional-provider.example/link?model=fictional-model)",
+            "![HIDDEN_VERIFIER_CANARY_inline /private/inline.png](https://fictional-provider.example/inline.png)",
+            "![HIDDEN_VERIFIER_CANARY_full /private/full.png][img-secret]",
+            "![HIDDEN_VERIFIER_CANARY_collapsed /private/collapsed.png][]",
+            "![HIDDEN_VERIFIER_CANARY_shortcut /private/shortcut.png]",
+            "![nested [HIDDEN_VERIFIER_CANARY_nested /private/nested.png] alt][nested-ref]",
+            "![unterminated HIDDEN_VERIFIER_CANARY_malformed /private/malformed.png][bad-ref",
+            "[img-secret]: https://fictional-provider.example/full.png \"fictional-model title\"",
+            "[HIDDEN_VERIFIER_CANARY_collapsed /private/collapsed.png]: https://fictional-provider.example/collapsed.png",
+            "[nested-ref]: https://fictional-provider.example/nested.png",
+          ].join("\n\n"),
+          format: "markdown",
+        },
+      ]}
+    />,
+  );
+
+  await expect(component).toContainText("Intro reviewer text");
+  await expect(component).toContainText("Ordinary link label");
+  const rendered = await component.evaluate((node) => node.textContent ?? "");
+  expect(rendered.match(/\[Image omitted\]/g)?.length).toBe(6);
+  expect(rendered).not.toMatch(/HIDDEN_VERIFIER_CANARY|fictional-provider|fictional-model|private|img-secret|nested-ref|bad-ref|https?:\/\//i);
+
+  await component.getByRole("button", { name: "Copy visible text" }).click();
+  const clipboard = await page.evaluate(() => navigator.clipboard.readText());
+  expect(clipboard).toContain("Intro reviewer text");
+  expect(clipboard).toContain("Ordinary link label");
+  expect(clipboard.match(/\[Image omitted\]/g)?.length).toBe(6);
+  expect(clipboard).not.toMatch(/HIDDEN_VERIFIER_CANARY|fictional-provider|fictional-model|private|img-secret|nested-ref|bad-ref|https?:\/\//i);
+});
+
 test("bounds long content and supports keyboard copy activation", async ({ mount, page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const longText = `Review note\n${"safe visible line\n".repeat(180)}`;

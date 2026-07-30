@@ -161,11 +161,90 @@ function stripRawHtml(value: string): string {
     .replace(/<\/?[A-Za-z][^>\n]*>/g, "");
 }
 
+function findMarkdownBracketEnd(value: string, openBracketIndex: number): number {
+  let depth = 0;
+  for (let index = openBracketIndex; index < value.length; index += 1) {
+    const current = value[index];
+    if (current === "\\") {
+      index += 1;
+      continue;
+    }
+    if (current === "\n") return -1;
+    if (current === "[") depth += 1;
+    if (current === "]") {
+      depth -= 1;
+      if (depth === 0) return index;
+    }
+  }
+  return -1;
+}
+
+function findMarkdownDestinationEnd(value: string, openParenIndex: number): number {
+  let depth = 0;
+  for (let index = openParenIndex; index < value.length; index += 1) {
+    const current = value[index];
+    if (current === "\\") {
+      index += 1;
+      continue;
+    }
+    if (current === "\n") return index;
+    if (current === "(") depth += 1;
+    if (current === ")") {
+      depth -= 1;
+      if (depth === 0) return index + 1;
+    }
+  }
+  return value.length;
+}
+
+function findMalformedReferenceEnd(value: string, openBracketIndex: number): number {
+  for (let index = openBracketIndex; index < value.length; index += 1) {
+    if (value[index] === "\n") return index;
+    if (value[index] === "]") return index + 1;
+  }
+  return value.length;
+}
+
+function replaceMarkdownImages(value: string): string {
+  let output = "";
+  let index = 0;
+  while (index < value.length) {
+    if (value[index] !== "!" || value[index + 1] !== "[") {
+      output += value[index] ?? "";
+      index += 1;
+      continue;
+    }
+
+    const altEnd = findMarkdownBracketEnd(value, index + 1);
+    if (altEnd === -1) {
+      output += "[Image omitted]";
+      index = findMalformedReferenceEnd(value, index + 2);
+      continue;
+    }
+
+    const next = value[altEnd + 1];
+    if (next === "(") {
+      output += "[Image omitted]";
+      index = findMarkdownDestinationEnd(value, altEnd + 1);
+      continue;
+    }
+    if (next === "[") {
+      output += "[Image omitted]";
+      index = findMalformedReferenceEnd(value, altEnd + 1);
+      continue;
+    }
+
+    output += "[Image omitted]";
+    index = altEnd + 1;
+  }
+  return output;
+}
+
 function sanitizeMarkdownSource(value: string): string {
-  return stripRawHtml(value)
-    .replace(/!\[[^\]\n]*\]\([^\n)]*\)/g, "[Image omitted]")
-    .replace(/\[([^\]\n]+)\]\([^\n)]*\)/g, "$1")
+  return replaceMarkdownImages(stripRawHtml(value))
     .replace(/^\s*\[[^\]\n]+\]:\s*\S+.*$/gm, "")
+    .replace(/\[([^\]\n]+)\]\([^\n)]*\)/g, "$1")
+    .replace(/\[([^\]\n]+)\]\[[^\]\n]*\]/g, "$1")
     .replace(/\b(?:https?|ftp):\/\/[^\s<>)]+/gi, "[link omitted]")
     .replace(/\b(?:javascript|data|file|blob):[^\s<>)]+/gi, "[link omitted]");
 }
