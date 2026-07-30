@@ -68,3 +68,17 @@ test("shows the explicit limitation state for insufficient evidence", async ({ m
   await expect(component).toContainText("cannot receive a task-success verdict");
   await expect(component).toContainText("did not include verifier evidence");
 });
+
+test("distinguishes unavailable verifier evidence from verifier failure", async ({ mount }) => {
+  const component = await mount(<FullSpanReviewEvidence evidence={{
+    ...evidence,
+    runQualification: "insufficient",
+    evidenceCompleteness: "insufficient",
+    canJudgeTaskSuccess: false,
+    outcomes: { ...evidence.outcomes, verifier: { status: "not_run", summary: "Verifier was not available." } },
+    verifierEvidence: undefined,
+  }} />);
+  await expect(component.getByRole("heading", { name: "Verifier unavailable" })).toBeVisible();
+  await expect(component.getByText("Verifier failed")).toHaveCount(0);
+  await expect(component).toContainText("Verifier not run");
+});

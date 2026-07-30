@@ -22,6 +22,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { CopyButton } from "@/components/ui/copy-button";
 import { cn } from "@/lib/utils";
+
 export { reviewArtifactFromUnknown } from "./reviewArtifactModel";
 
 type ArtifactFormat = "plain" | "markdown" | "code" | "json";
@@ -92,7 +93,6 @@ export type ReviewArtifact =
       readonly kind: "unsupported";
       readonly id: string;
       readonly title: string;
-      readonly receivedKind: string;
       readonly reason: string;
     };
 
@@ -105,6 +105,7 @@ export type EvidenceLifecycleState =
   | { readonly kind: "interrupted_incomplete"; readonly reason?: string; readonly retainedEvidence?: boolean }
   | { readonly kind: "insufficient_evidence"; readonly reason?: string; readonly retainedEvidence?: boolean }
   | { readonly kind: "verifier_failure"; readonly reason?: string; readonly retainedEvidence?: boolean }
+  | { readonly kind: "verifier_unavailable"; readonly reason?: string; readonly retainedEvidence?: boolean }
   | { readonly kind: "task_failure"; readonly reason?: string; readonly retainedEvidence?: boolean }
   | { readonly kind: "reviewer_disagreement"; readonly reason?: string; readonly retainedEvidence?: boolean }
   | { readonly kind: "archived_closed"; readonly reason?: string };
@@ -115,6 +116,8 @@ type ArtifactRendererRegistry = {
 };
 
 const MAX_COPY_TEXT = 256_000;
+const PRODUCT_IMMUTABLE_IMAGE_SRC = /^\/api\/review-artifacts\/immutable\/[a-f0-9]{64}\.(?:png|jpe?g|webp|gif)$/;
+const GENERIC_IMAGE_ALT = "Reviewer-safe image artifact";
 
 function boundedCopyText(value: string): string {
   return value.length > MAX_COPY_TEXT ? value.slice(0, MAX_COPY_TEXT) : value;
@@ -150,17 +153,44 @@ function artifactShell(artifact: ReviewArtifact, children: ReactNode, icon: Reac
   );
 }
 
+function stripRawHtml(value: string): string {
+  return value
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "")
+    .replace(/<([A-Za-z][\w:-]*)\b[^>]*>[\s\S]*?<\/\1>/g, "")
+    .replace(/<\/?[A-Za-z][^>\n]*>/g, "");
+}
+
+function sanitizeMarkdownSource(value: string): string {
+  return stripRawHtml(value)
+    .replace(/!\[[^\]\n]*\]\([^\n)]*\)/g, "[Image omitted]")
+    .replace(/\[([^\]\n]+)\]\([^\n)]*\)/g, "$1")
+    .replace(/^\s*\[[^\]\n]+\]:\s*\S+.*$/gm, "")
+    .replace(/\b(?:https?|ftp):\/\/[^\s<>)]+/gi, "[link omitted]")
+    .replace(/\b(?:javascript|data|file|blob):[^\s<>)]+/gi, "[link omitted]");
+}
+
+function markdownVisibleText(value: string): string {
+  return sanitizeMarkdownSource(value)
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/[*_`~]+/g, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 function SafeMarkdown({ source }: { readonly source: string }) {
+  const sanitizedSource = sanitizeMarkdownSource(source);
   return (
     <div className="space-y-3 text-sm leading-7 [overflow-wrap:anywhere] [&_blockquote]:border-s-2 [&_blockquote]:border-border [&_blockquote]:ps-4 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:font-semibold [&_h3]:font-semibold [&_li]:my-1 [&_ol]:list-decimal [&_ol]:ps-5 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3 [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto [&_td]:border [&_td]:p-2 [&_th]:border [&_th]:bg-muted [&_th]:p-2 [&_ul]:list-disc [&_ul]:ps-5">
       <Markdown
         remarkPlugins={[remarkGfm]}
         components={{
-          a: ({ children, href }) => <span>{children}{href ? <span className="text-muted-foreground"> ({href})</span> : null}</span>,
-          img: ({ alt }) => <span className="text-muted-foreground">[Image omitted{alt ? `: ${alt}` : ""}]</span>,
+          a: ({ children }) => <span>{children}</span>,
+          img: () => <span className="text-muted-foreground">[Image omitted]</span>,
         }}
       >
-        {source}
+        {sanitizedSource}
       </Markdown>
     </div>
   );
@@ -236,13 +266,14 @@ function renderOrderedTraceEvidence(artifact: ArtifactByKind<"ordered_trace_evid
 
 function renderVerifierCheck(artifact: ArtifactByKind<"verifier_check">) {
   const passed = artifact.outcome.status === "passed" && artifact.exitCode === 0 && !artifact.timedOut;
+  const unavailable = artifact.outcome.status === "not_run";
   const logText = [artifact.stdout, artifact.stderr].filter((item): item is string => item !== undefined && item.length > 0).join("\n");
   return artifactShell(
     artifact,
     <div className="space-y-3 text-sm">
       <div className="grid gap-3 sm:grid-cols-3">
-        <StatusBlock title="Verifier" value={artifact.outcome.status} detail={artifact.outcome.summary} tone={passed ? "ok" : "warn"} />
-        <StatusBlock title="Exit" value={artifact.timedOut ? "Timed out" : artifact.exitCode === null ? "Not reported" : String(artifact.exitCode)} tone={passed ? "ok" : "warn"} />
+        <StatusBlock title="Verifier" value={unavailable ? "not run" : artifact.outcome.status} detail={artifact.outcome.summary} tone={passed ? "ok" : unavailable ? "neutral" : "warn"} />
+        <StatusBlock title="Exit" value={artifact.timedOut ? "Timed out" : artifact.exitCode === null ? "Not reported" : String(artifact.exitCode)} tone={passed ? "ok" : unavailable ? "neutral" : "warn"} />
         <StatusBlock title="Log retention" value={logText ? "Retained" : "Not provided"} detail={artifact.stdoutTruncated || artifact.stderrTruncated ? "Preview truncated" : undefined} />
       </div>
       {artifact.commandSummary && <p className="font-medium">{artifact.commandSummary}</p>}
@@ -291,11 +322,19 @@ function renderObjectiveOutcomes(artifact: ArtifactByKind<"objective_outcomes">)
 }
 
 function renderImmutableImage(artifact: ArtifactByKind<"immutable_image">) {
+  if (!PRODUCT_IMMUTABLE_IMAGE_SRC.test(artifact.src)) {
+    return renderUnsupported({
+      kind: "unsupported",
+      id: `${artifact.id}-unsupported`,
+      title: "Unsupported evidence",
+      reason: "Unsupported image source",
+    });
+  }
   return artifactShell(
     artifact,
     <figure className="space-y-2">
-      <img src={artifact.src} alt={artifact.alt} className="max-h-[32rem] rounded-lg border object-contain" />
-      {artifact.caption && <figcaption className="text-xs text-muted-foreground">{artifact.caption}</figcaption>}
+      <img src={artifact.src} alt={GENERIC_IMAGE_ALT} className="max-h-[32rem] rounded-lg border object-contain" />
+      <figcaption className="text-xs text-muted-foreground">Image evidence retained by Blind Bench.</figcaption>
     </figure>,
     <ImageIcon aria-hidden="true" className="h-4 w-4 text-primary" />,
   );
@@ -307,7 +346,6 @@ function renderUnsupported(artifact: ArtifactByKind<"unsupported">) {
     <div className="rounded-lg border border-dashed bg-muted/30 p-3 text-sm text-muted-foreground" role="note">
       <p className="font-medium text-foreground">This evidence type is not supported yet.</p>
       <p className="mt-1">Ask the workspace owner to re-import with a supported Blind Bench artifact contract. Raw payload data was withheld.</p>
-      <p className="mt-2 text-xs">Received type: {artifact.receivedKind}</p>
     </div>,
     <AlertTriangle aria-hidden="true" className="h-4 w-4 text-amber-600" />,
     artifact.reason,
@@ -327,7 +365,7 @@ const REVIEW_ARTIFACT_RENDERERS = {
 function artifactText(artifact: ReviewArtifact): string {
   switch (artifact.kind) {
     case "rich_text":
-      return boundedCopyText(artifact.body);
+      return boundedCopyText(artifact.format === "markdown" ? markdownVisibleText(artifact.body) : artifact.body);
     case "ordered_trace_evidence":
       return boundedCopyText(artifact.events.map((event) => [event.sequence, humanize(event.kind), event.toolName, event.callId, event.content ?? event.reason].filter(Boolean).join(" · ")).join("\n"));
     case "verifier_check":
@@ -342,7 +380,7 @@ function artifactText(artifact: ReviewArtifact): string {
         `Evidence integrity: ${artifact.integrityStatus}`,
       ].join("\n"));
     case "immutable_image":
-      return artifact.caption ?? artifact.alt;
+      return GENERIC_IMAGE_ALT;
     case "unsupported":
       return "Unsupported evidence type. Raw payload withheld.";
     default:
@@ -350,8 +388,8 @@ function artifactText(artifact: ReviewArtifact): string {
   }
 }
 
-function assertNever(value: never): never {
-  throw new Error(`Unhandled review artifact: ${JSON.stringify(value)}`);
+function assertNever(_value: never): never {
+  throw new Error("Unhandled review artifact kind");
 }
 
 /** Render one artifact through the closed product-owned registry. */
@@ -385,7 +423,7 @@ export function ReviewArtifactList({ artifacts }: { readonly artifacts: Readonly
       </Card>
     );
   }
-  return <div className="space-y-6">{artifacts.map((artifact) => <ReviewArtifactRenderer key={artifact.id} artifact={artifact} />)}</div>;
+  return <div className="space-y-6">{artifacts.map((artifact, index) => <ReviewArtifactRenderer key={`${artifact.id}-${index}`} artifact={artifact} />)}</div>;
 }
 
 /** Project a retained Harbor reviewer record into typed product-owned artifacts. */
@@ -451,7 +489,10 @@ function verifierArtifact(evidence: HarborBlindReviewerProjection): ReviewArtifa
 
 /** Derive display lifecycle from a retained reviewer-safe Harbor projection. */
 export function lifecycleStateFromHarborProjection(evidence: HarborBlindReviewerProjection): EvidenceLifecycleState {
-  if (evidence.outcomes.verifier.status === "failed" || evidence.outcomes.verifier.status === "not_run") {
+  if (evidence.outcomes.verifier.status === "not_run") {
+    return withOptionalReason({ kind: "verifier_unavailable", retainedEvidence: true }, evidence.outcomes.verifier.summary ?? evidence.evidenceWarning);
+  }
+  if (evidence.outcomes.verifier.status === "failed") {
     return withOptionalReason({ kind: "verifier_failure", retainedEvidence: true }, evidence.outcomes.verifier.summary ?? evidence.evidenceWarning);
   }
   if (evidence.outcomes.process.status === "failed") {
@@ -498,6 +539,8 @@ function lifecycleCopy(state: EvidenceLifecycleState): {
       return { title: "Insufficient evidence", icon: AlertTriangle, tone: "warning", transport: "Ingest complete", evidence: state.retainedEvidence ? "Prior safe evidence retained" : "Insufficient", objective: "Not enough retained evidence", judgment: "Qualitative only" };
     case "verifier_failure":
       return { title: "Verifier failed", icon: AlertTriangle, tone: "warning", transport: "Ingest complete", evidence: state.retainedEvidence ? "Prior safe evidence retained" : "Retained", objective: "Verifier failed", judgment: "Review verifier separately" };
+    case "verifier_unavailable":
+      return { title: "Verifier unavailable", icon: Hourglass, tone: "muted", transport: "Ingest complete", evidence: state.retainedEvidence ? "Prior safe evidence retained" : "Retained", objective: "Verifier not run", judgment: "Qualitative only" };
     case "task_failure":
       return { title: "Task failed", icon: AlertTriangle, tone: "warning", transport: "Ingest complete", evidence: state.retainedEvidence ? "Prior safe evidence retained" : "Retained", objective: "Task failure", judgment: "Judge failure cause" };
     case "reviewer_disagreement":
