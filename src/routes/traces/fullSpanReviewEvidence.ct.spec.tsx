@@ -27,7 +27,7 @@ const evidence: HarborBlindReviewerProjection = {
 
 test("renders full chronology and expandable reviewer-safe coding evidence", async ({ mount }) => {
   const component = await mount(<FullSpanReviewEvidence evidence={evidence} />);
-  await expect(component).toContainText("Chronology");
+  await expect(component).toContainText("Ordered evidence");
   await expect(component).toContainText("user message");
   await expect(component).toContainText("tool call");
   await expect(component).toContainText("tool error");
@@ -51,7 +51,7 @@ test("uses failure verifier presentation for timeout or nonzero evidence", async
     verifierEvidence: { ...evidence.verifierEvidence!, exitCode: 1, timedOut: true },
   }} />);
   await expect(component).toContainText("Timed out");
-  await expect(component.locator(".text-amber-600")).toHaveCount(2);
+  await expect(component.getByRole("heading", { name: "Verifier failed" })).toBeVisible();
 });
 
 test("shows the explicit limitation state for insufficient evidence", async ({ mount }) => {
@@ -64,7 +64,21 @@ test("shows the explicit limitation state for insufficient evidence", async ({ m
     patch: undefined,
     verifierEvidence: undefined,
   }} />);
-  await expect(component).toContainText("Evidence incomplete");
+  await expect(component).toContainText("Insufficient evidence");
   await expect(component).toContainText("cannot receive a task-success verdict");
   await expect(component).toContainText("did not include verifier evidence");
+});
+
+test("distinguishes unavailable verifier evidence from verifier failure", async ({ mount }) => {
+  const component = await mount(<FullSpanReviewEvidence evidence={{
+    ...evidence,
+    runQualification: "insufficient",
+    evidenceCompleteness: "insufficient",
+    canJudgeTaskSuccess: false,
+    outcomes: { ...evidence.outcomes, verifier: { status: "not_run", summary: "Verifier was not available." } },
+    verifierEvidence: undefined,
+  }} />);
+  await expect(component.getByRole("heading", { name: "Verifier unavailable" })).toBeVisible();
+  await expect(component.getByText("Verifier failed")).toHaveCount(0);
+  await expect(component).toContainText("Verifier not run");
 });
